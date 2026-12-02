@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 import type { HealthEntry } from '../src/infra/health.ts'
 import { KV } from '../src/kv.ts'
 import { Watchdog, type WatchdogHost } from '../src/app/watchdog.ts'
+import { Prompts } from '../src/app/prompts.ts'
 import { watchdogTools } from '../src/app/tools/watchdog.ts'
 import { startRuntime } from './fixtures/host.ts'
 import type { WatchdogConfig } from '../src/policy.ts'
@@ -78,6 +79,23 @@ it('creates the Watchdog Session at startup when its settings enable it and deli
     await host.runtime.effects.idle('notice')
     expect(host.agents.get(host.runtime.masterId)!.inject).toHaveBeenCalledWith(expect.objectContaining({
       content: [expect.objectContaining({ text: expect.stringContaining('No worker is stuck.') })] }))
+  } finally { await host.stop() }
+})
+
+it('registers the team skills on the Watchdog Session but not the Source skills', async () => {
+  const host = await startRuntime(store => {
+    store.saveSettings({ ...store.settings(), watchdog: config() })
+    const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
+    prompts.save({ ...prompts.current().config, skills: { 'cluster-inspection': 'Read the clusters.' } }, prompts.current().revision, 'panel')
+  })
+  try {
+    const watchdog = [...host.skills.get(host.runtime.watchdog.sessionId('patrol'))!.keys()]
+    expect(watchdog).toEqual(['dsh-superagent-cluster-inspection'])
+    expect(watchdog).not.toContain('dsh-superagent-github')
+    expect(watchdog).not.toContain('dsh-superagent-feishu')
+    // The main Session keeps both the Source skills and the team skills.
+    expect([...host.skills.get(host.runtime.masterId)!.keys()]).toEqual(['dsh-superagent-feishu', 'dsh-superagent-github',
+      'dsh-superagent-cluster-inspection'])
   } finally { await host.stop() }
 })
 

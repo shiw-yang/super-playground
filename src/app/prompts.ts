@@ -146,6 +146,10 @@ export class Prompts {
   skills(config: PromptConfig): [string, string][] {
     return [...this.feishu() ? ['feishu'] : [], 'github', ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
   }
+  /** Returns only the team's own skills, for a Session that must not load the Source skills. */
+  teamSkills(config: PromptConfig): [string, string][] {
+    return Object.keys(config.skills).map(name => [name, composeSkill(config, name)])
+  }
   current(): PromptVersion {
     const revision = this.versions.revision()
     return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: defaultPrompts() }

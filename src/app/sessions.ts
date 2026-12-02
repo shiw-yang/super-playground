@@ -28,7 +28,7 @@ export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
   readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
-  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
+  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills' | 'teamSkills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
@@ -261,8 +261,13 @@ export class Sessions {
     this.updateModelHealth()
     if (watchdog) {
       // The Watchdog is a control loop, not a Router or a Worker: it reads, judges and reports with its own fixed prompt.
+      // It still loads the team's own skills, which describe operational tasks; it never loads the Source skills, which act
+      // through a repository or a chat account.
       binding.disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-watchdog', order: 9999, interpolate: false,
-        complete: true, text: () => watchdogPrompt }))
+        complete: true, text: context => {
+          if (context.signal !== undefined) this.bindSkills(binding, host.prompts.current(), 'team')
+          return watchdogPrompt
+        } }))
     } else {
       // Disable variable interpolation so literal ${{ ... }} expressions in team prompts are preserved.
       binding.disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-policy', order: 9999, interpolate: false, text: context => {
@@ -273,18 +278,16 @@ export class Sessions {
       }, ...(master ? { complete: true } : {}) }))
     }
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
-    // The Watchdog gets no Source skills: its cycles read the host's state, not a repository or a chat.
-    if (!watchdog) {
-      const skillScope = agent.ctx.inject(['skills'], scope => {
-        binding.scope = scope
-        binding.skills = undefined
-        this.bindSkills(binding, host.prompts.current())
-      })
-      binding.disposers.push(() => { skillScope.dispose().catch((error: unknown) => { this.ctx.logger.warn('dsh-superagent could not release a skill scope: %s', String(error)) }) })
-      await skillScope
-      // Bail out if the agent was disposed while awaiting the skill scope.
-      if (this.bindings.get(agent) !== binding) return
-    }
+    // A Watchdog loads only the team's skills; its cycles read the host's state, not a repository or a chat.
+    const skillScope = agent.ctx.inject(['skills'], scope => {
+      binding.scope = scope
+      binding.skills = undefined
+      this.bindSkills(binding, host.prompts.current(), watchdog ? 'team' : 'all')
+    })
+    binding.disposers.push(() => { skillScope.dispose().catch((error: unknown) => { this.ctx.logger.warn('dsh-superagent could not release a skill scope: %s', String(error)) }) })
+    await skillScope
+    // Bail out if the agent was disposed while awaiting the skill scope.
+    if (this.bindings.get(agent) !== binding) return
     const register = this.registerTool(agent, binding)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
@@ -345,17 +348,18 @@ export class Sessions {
       if (!current || !liveTicket(current)) throw new UserError('ticketEnded')
     })
   }
-  /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
-  private bindSkills(binding: SessionBinding, version: PromptVersion): void {
-    const { scope, skills: previous } = binding
-    if (!scope || previous?.revision === version.revision) return
+  /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's; `all` includes the Source skills. */
+  private bindSkills(binding: SessionBinding, version: PromptVersion, skills: 'all' | 'team' = 'all'): void {
+    const { scope: skillScope, skills: previous } = binding
+    if (!skillScope || previous?.revision === version.revision) return
     previous?.dispose()
     const disposers: (() => void)[] = []
-    for (const [name, content] of this.host.prompts.skills(version.config)) {
+    const entries = skills === 'team' ? this.host.prompts.teamSkills(version.config) : this.host.prompts.skills(version.config)
+    for (const [name, content] of entries) {
       const bundled = name === 'feishu' || name === 'github' ? bundledSkills[name] : undefined
       const body = version.config.skills[name] ?? ''
       const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
-      disposers.push(scope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',
+      disposers.push(skillScope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',
         ...(bundled ? { resourceBase: { kind: 'directory' as const, path: dirname(bundled.path) } } : {}) }))
     }
     binding.skills = { revision: version.revision, dispose: () => { disposers.forEach(dispose => dispose()) } }
