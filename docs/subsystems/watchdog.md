@@ -35,6 +35,10 @@ Cron fields accept `*`, a number, a range, a step and comma-separated lists. The
 
 The application tools let a task read any Ticket, retry, request status, pause, and save prompts or settings. This demo gives every task all of them; per-task authority and approval are not implemented (D24/D27).
 
+A Watchdog Session also has the `skill` tool and loads the filesystem and team skills that the other Sessions load — the team's skills are the operational knowledge a team adds under [Prompts](prompts.md). It does not load the Feishu or GitHub Source skills, which act through a repository or a chat account; its cycles read the host's state.
+
+The preset keeps read-only file tools, so a cycle that must write a file, such as its report, uses the shell. A cycle that needs an external API key reads it from a file the operator controls, because Session shells do not inherit credential-shaped environment variables; [Task credentials](../user/deployment.md#task-credentials) describes the file pattern.
+
 ## Driver and panel
 
 `Watchdog` (`src/app/watchdog.ts`) arms one `setTimeout` per enabled task from `src/cron.ts`. A cycle is skipped while that Session still runs. A started cycle records `watchdog-last-run:<task>` and updates the `watchdog` health entry; an invalid task reports there instead of stopping the host. Timers are process-local and stop at shutdown.
@@ -45,5 +49,6 @@ The panel lists a compact Watchdog status strip on **Overview**, its scheduled s
 
 - Sessions are process-local, so they cannot act when the process or host is stuck (D25's external failure domain).
 - Tasks have no shared memory; cross-task alignment uses Tickets and reports.
+- Every task sees every skill the other Sessions see, minus the Source skills; the demo has no per-task skill selection or approval (D24/D27).
 - The cron is local time with five fields: no seconds, per-task timezone or holidays.
 - Long-horizon memory is open (D29).

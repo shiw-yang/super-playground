@@ -29,7 +29,7 @@ Overrides use these keys:
 
 ### Watchdog prompt
 
-The demo Watchdog Session ([Watchdog](watchdog.md)) does not use the role assembly below: `Sessions` registers one fixed, complete prompt from [`prompts/watchdog.md`](../../prompts/watchdog.md), and each cycle appends [`prompts/watchdog/`](../../prompts/watchdog/)'s cycle message. It is not a team-editable part; changing it is a code change.
+The demo Watchdog Session ([Watchdog](watchdog.md)) does not use the role assembly below: `Sessions` registers one fixed, complete prompt from [`prompts/watchdog.md`](../../prompts/watchdog.md), and each cycle appends [`prompts/watchdog/`](../../prompts/watchdog/)'s cycle message. It is not a team-editable part; changing it is a code change. The Session still loads the filesystem and team skills through the `skill` tool, but not the Feishu or GitHub Source skills.
 
 The generated sections are editable templates. They must retain these placeholders:
 

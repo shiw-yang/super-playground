@@ -86,15 +86,16 @@ it('defines the router preset the main Session runs under: the worker\'s 5-secon
     '@deepseek-ai/dsh-command-goal', '@deepseek-ai/dsh-tool-workflow', '@deepseek-ai/dsh-workflow-ptc']) expect(names, name).not.toContain(name)
 })
 
-it('defines the watchdog preset: a control loop with read-only file tools, a shell and job tools, and no Source skills', async () => {
+it('defines the watchdog preset: a control loop with read-only file tools, a shell, job tools and the team skills', async () => {
   const rows = await patched()
   const watchdog = presetOf(rows, WATCHDOG_PRESET)
   expect(watchdog.order).toBe(92)
   const plugins = flat(watchdog.plugins)
   const named = (name: string) => plugins.filter(row => row.name === name).map(row => row.config)
   for (const name of ['@deepseek-ai/dsh-bash-sandbox', '@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-fs', '@deepseek-ai/dsh-tool-jobs',
-    '@deepseek-ai/dsh-compaction-basic']) expect(named(name).length, name).toBeGreaterThan(0)
+    '@deepseek-ai/dsh-skill-filesystem', '@deepseek-ai/dsh-tool-skill', '@deepseek-ai/dsh-compaction-basic'])
+    expect(named(name).length, name).toBeGreaterThan(0)
   expect(named('@deepseek-ai/dsh-tool-fs')).toEqual([{ write: false, edit: false }])
-  for (const name of ['@deepseek-ai/dsh-tool-subagent', '@deepseek-ai/dsh-tool-web', '@deepseek-ai/dsh-tool-skill', '@deepseek-ai/dsh-skill-filesystem',
-    '@deepseek-ai/dsh-tool-ask-user', '@deepseek-ai/dsh-tool-schedule']) expect(named(name), name).toEqual([])
+  for (const name of ['@deepseek-ai/dsh-tool-subagent', '@deepseek-ai/dsh-tool-web', '@deepseek-ai/dsh-tool-ask-user',
+    '@deepseek-ai/dsh-tool-schedule']) expect(named(name), name).toEqual([])
 })

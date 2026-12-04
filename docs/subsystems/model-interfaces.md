@@ -57,7 +57,7 @@ The demo Watchdog Sessions ([Watchdog](watchdog.md)), one per task, use the `dsh
 | `watchdog_status` | Read the health entries, the Executor's load, the effect kinds with a waiting row, and the open Tickets with their stages, assignment ages and read pointers |
 | `watchdog_report` | Store a task's summary, evidence and proposals, keyed by its task id, and inject them into the main Session as a notice |
 
-The preset is defined in `cordis.patch.yml` and selected through `WATCHDOG_PRESET`. It has a 5-second shell and job waits like the worker's, read-only file tools, and no Source skills; the Watchdog's fixed prompt is complete, so it does not read the Router's or the Worker's prompt. Its task list comes from the `watchdog` settings block; the demo grants every main-Session tool, not a per-task authority level.
+The preset is defined in `cordis.patch.yml` and selected through `WATCHDOG_PRESET`. It has a 5-second shell and job waits like the worker's, read-only file tools, the `skill` tool and the skill catalog (filesystem and team skills), and no Source skills; the Watchdog's fixed prompt is complete, so it does not read the Router's or the Worker's prompt. Its task list comes from the `watchdog` settings block; the demo grants every main-Session tool, not a per-task authority level.
 
 ### Result shapes and assessment context
 

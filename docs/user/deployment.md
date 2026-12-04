@@ -161,6 +161,29 @@ Do not run `gh auth setup-git` in a worker, even through the agent CLI wrapper: 
 
 Ordinary subprocess overlays support deletion tombstones (`undefined`). The current PTY API accepts string values only, so a bound terminal request fails closed when required ambient removals cannot be honored; the Worker model has no terminal tools. This is not a claim of an OS security boundary or secret-proof execution.
 
+## Task credentials
+
+A Worker or a Watchdog task that calls an external API may need an API key. Like the setup probes above, every command a Session runs is spawned through DeepSeek Harness's subprocess service, which removes credential-shaped variable names such as `KEY`, `PASSWORD`, `SECRET` and `TOKEN` (and every `DSH_*` name) from what the child inherits. A key in the service process's environment therefore does not reach a task's shell, and exporting it in another shell does not change a running service. Do not put the key in settings, prompts, a Ticket, a report or the repository.
+
+Keep the key in a file only the operator can read, and have the task read it inside the command that uses it, without printing it. For example:
+
+```sh
+umask 077
+mkdir -p ~/.config/dsh-superagent/secrets
+read -r -s -p 'API key: ' key
+printf '%s\n' "$key" > ~/.config/dsh-superagent/secrets/<name>
+unset key
+```
+
+Then the task's prompt or its skill names that file and reads it in the command that needs the key:
+
+```sh
+api_key=$(cat ~/.config/dsh-superagent/secrets/<name>)
+curl --fail-with-body --silent --show-error -H "X-API-Key: $api_key" "$API_URL"
+```
+
+Never print the key, and keep it out of command text that is stored. The file stays outside `<stateDir>`, so a state backup does not copy it. On Windows, restrict the file's ACL to the operator instead of using `umask`. An executable wrapper that reads the file and calls the API is equivalent and keeps the key out of every command's text.
+
 ## Try it
 
 From an allowed GitHub account, open an Issue or post a comment containing `@<agent login> <request>`. Within a polling interval (one minute by default), Overview should show a Ticket. The agent acknowledges the request, works in its own Session and directory, and delivers in the original conversation. For Feishu, mention the bot in a configured chat.
