@@ -4,6 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, UserError, type Ticket } from '../core/index.ts'
@@ -60,13 +61,28 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 /**
- * The DSH tools an Executor Session works with: files, search, the shell and its jobs, the web, skills, its todo list and
- * subagents. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
- * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
- * messages other Sessions, or edits documents.
+ * The DSH tools an Executor Session works with: files (including `apply_patch`), search, the shell and its jobs, the web,
+ * skills, its todo list, subagents and Agent Teams, Computer Use (`cua_run_code` / `cua`), document tools (`document_*`),
+ * read-only runtime inspection (`cordis_inspect`), and optional git worktree tools. It gets no other tool the profile has,
+ * whenever it was registered: none that asks or shows a person something, changes the profile, schedules work or starts goals
+ * outside the worker slots, the pause and a person's hold, or starts or messages arbitrary other Sessions.
  */
-const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
-  'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
+const WORK_TOOLS = [
+  'read', 'write', 'edit', 'apply_patch', 'read_image', 'glob', 'grep',
+  'bash', 'pwsh', 'job_output', 'job_list', 'job_kill',
+  'web_search', 'web_fetch', 'skill', 'todo_write',
+  'subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent', 'wait_agent',
+  'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+  'cua_run_code', 'cua',
+  'document_render', 'document_convert', 'document_recalculate',
+  'cordis_inspect', 'enter_worktree', 'exit_worktree',
+]
+/** DSH 0.3.0 Computer Use tools, which DSH registers per Agent and therefore bypass `tools.restrict`. */
+const CUA_TOOLS = new Set(['cua', 'cua_run_code'])
+/** What the main Session is told when it tries to operate the desktop directly instead of delegating to a Worker. */
+const NO_ROUTER_CUA = 'Computer Use is reserved for Worker Sessions, not the main Session; route desktop work to a Worker.'
+/** What a Watchdog Session is told when it tries to invoke Computer Use. */
+const NO_WATCHDOG_CUA = 'Computer Use is disabled for Watchdog Sessions; the Watchdog only inspects state and reports.'
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -76,12 +92,13 @@ const DEFAULT_WAIT = 'This shell waits up to 60 seconds by default: pass timeout
 /** `sleep` at a command position: the start, after ; & | ( { ! ` or a newline, or after a keyword or a command that runs it. */
 const SLEEP = /(?:^|[;&|({!`\n]|\b(?:do|then|else|elif|if|while|until|time|exec|nohup|command|env)\s)\s*(?:\S*\/)?sleep\b/
 /**
- * The main Session's guard: it refuses a bash command that runs sleep or asks to hold the step longer than 30 seconds, and a
- * job wait longer than 5 seconds. Under `standard`, as a main Session created before the router preset runs, the shell holds
- * a command 60 seconds and a job wait lasts 30 seconds by default, so a command needs a timeout or the background, and a
- * job wait its timeout; the router preset ends both after 5 seconds.
+ * The main Session's guard: it refuses Computer Use (which DSH registers per Agent outside `restrict`), a bash command that
+ * runs sleep or asks to hold the step longer than 30 seconds, and a job wait longer than 5 seconds. Under `standard`, as a
+ * main Session created before the router preset runs, the shell holds a command 60 seconds and a job wait lasts 30 seconds by
+ * default, so a command needs a timeout or the background, and a job wait its timeout; the router preset ends both after 5 seconds.
  */
 function noWait({ name, arguments: input }: { name: string; arguments: unknown }, routed: () => boolean): string | undefined {
+  if (CUA_TOOLS.has(name)) return NO_ROUTER_CUA
   const args = (input ?? {}) as { command?: unknown; timeoutMs?: unknown; run_in_background?: unknown; wait?: unknown; timeout_ms?: unknown }
   if (name === 'bash') {
     const sleeps = typeof args.command === 'string' && SLEEP.test(args.command)
@@ -293,7 +310,9 @@ export class Sessions {
     if (master) {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
         agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
-    } else if (!watchdog) {
+    } else if (watchdog) {
+      binding.disposers.push(agent.ctx.tools.guard(({ name }) => CUA_TOOLS.has(name) ? NO_WATCHDOG_CUA : undefined))
+    } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
       binding.disposers.push(...this.workOnly(agent, ticket!.id))
     }
@@ -314,17 +333,33 @@ export class Sessions {
   /**
    * An Executor Session's tools: only the profile's work tools, which DSH requires to be known, and none once its ticket
    * ended. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated input waits
-   * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
-   * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
+   * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools; on a real DSH
+   * `ToolsService`, also probe `AgentToolRegistry`-backed work tools (such as `document_*` and `team_task_*`) that `get` hides
+   * until activated for the Agent but `restrict` accepts in advance.
    */
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
     const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
+    const allow = this.allowableWorkTools(agent, parent)
     return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
       const current = store.tickets.get(ticketId)
       return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
     })]
+  }
+  /** Inherited work tool names this Agent may receive, including deferred `AgentToolRegistry` tools on a real DSH `ToolsService`. */
+  private allowableWorkTools(agent: Agent, parent: ReturnType<typeof scopeParentOf>): string[] {
+    const tools = agent.ctx.tools
+    const allow = WORK_TOOLS.filter(name => tools.get(name, parent))
+    if (!(tools instanceof ToolsService)) return allow
+    const present = new Set(allow)
+    for (const name of WORK_TOOLS) {
+      if (present.has(name)) continue
+      try {
+        tools.restrict({ allow: [name] })()
+        allow.push(name)
+      } catch { /* Tool is not offered by an inherited registration or inclusion in this profile. */ }
+    }
+    return allow
   }
   /**
    * A subagent of an Executor Session, or of one of its subagents, which runs under DSH's `standard` preset with the worker's

@@ -24,7 +24,7 @@ They do not cover:
 
 ## Prerequisites
 
-- Node.js `^22.19.0 || >=24.0.0` and pnpm `11.7.0`, as `package.json` declares in `engines` and `packageManager`.
+- Node.js `^24.22.3 || >=26.13.1` and pnpm `11.7.0`, as `package.json` declares in `engines` and `packageManager`.
 - Dependencies installed with `pnpm install`. The runner is vitest 4.1.8 from `devDependencies`; `jsdom` from `devDependencies` serves the panel tests.
 - `git` and `python3` on `PATH`: the deployment and environment tests start real local git processes, and the service-script test runs the Python script.
 - Nothing else: no DeepSeek Harness installation, no GitHub or Feishu login and no model provider are needed for the suite.

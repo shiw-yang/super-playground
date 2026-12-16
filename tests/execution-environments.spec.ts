@@ -5,6 +5,9 @@ import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubprocessHandle, SubprocessRuntime, SubprocessSpawnSpec, SubprocessTerminalSpawnSpec, SubprocessTerminalHandle } from '@deepseek-ai/dsh-subprocess'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { ToolsService, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry, NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -402,5 +405,78 @@ describe('preparation readiness', () => {
     expect(h.native.spawn).not.toHaveBeenCalled()
     expect(h.ensure).not.toHaveBeenCalled()
     expect(h.report).toHaveBeenCalledWith('ticket', expect.objectContaining({ state: 'failed', summary: expect.stringContaining('environment disabled') }))
+  })
+
+  it('admits DSH 0.3.0 worker tools including deferred document/team registries and Computer Use, while blocking Computer Use on Router and Watchdog', async () => {
+    const h = await mounted(), ticket = { id: 'ticket' } as Ticket
+    h.ctx.reflect.provide('sessionProjections', { register: () => () => {} })
+    await h.ctx.plugin(SystemPrompt)
+    await h.ctx.plugin(ToolsService)
+    h.ctx.tools.setRoot(new NativeToolRegistry())
+    h.ctx.provide('skills', { register: () => () => {} } as never)
+    const tool = (name: string): ToolDefinition => ({ name, description: name, parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'object', additionalProperties: true }, render: () => [] }, execute: async () => ({ ok: true }) })
+    // Global tools, including an AgentToolRegistry (like tool-agent-team) whose entries stay hidden until activated for an Agent.
+    for (const name of ['read', 'write', 'edit', 'apply_patch', 'read_image', 'bash', 'job_output', 'job_list', 'job_kill',
+      'web_search', 'web_fetch', 'skill', 'subagent', 'subagent_fork', 'cordis_inspect', 'enter_worktree', 'exit_worktree',
+      'ask_user_question', 'present', 'schedule_create']) {
+      h.ctx.tools.register(tool(name))
+    }
+    const teamTools = new AgentToolRegistry()
+    for (const name of ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) teamTools.register(tool(name))
+    h.ctx.tools.include(teamTools)
+    // Preset-scoped AgentToolRegistry (like tool-document, activated when the `office` skill loads).
+    let scopedRoot!: Context
+    await h.ctx.inject(['tools', 'systemPrompt', 'skills'], child => { scopedRoot = child })
+    const presetKey = {}, presetScope = createScope(scopedRoot, presetKey)
+    const documentTools = new AgentToolRegistry()
+    for (const name of ['document_render', 'document_convert', 'document_recalculate']) documentTools.register(tool(name))
+    presetScope.ctx.tools.include(documentTools)
+
+    const sessions = new Sessions({ context: h.ctx, masterId: 'router', watchdogIds: () => ['watchdog-patrol'],
+      lifetime: new AbortController().signal, closing: () => false,
+      store: { tickets: { get: (id: string) => id === 'ticket' ? ticket : undefined }, get: () => undefined, keys: () => [] },
+      health: { set: () => {} }, effects: { handle: () => {} }, tools: () => [], environment: () => [],
+      workerEnvironment: async () => ({ prepare: '', env: {} }),
+      prompts: { current: () => ({ revision: 1, config: { skills: {} } }), skills: () => new Map(), teamSkills: () => new Map() } } as unknown as SessionsHost)
+    sessions.install(); disposers.push(() => sessions.dispose())
+
+    const makeAgent = (id: string, parentCtx = scopedRoot, parent?: object): Agent => {
+      const target = { id: id as SessionId, status: 'idle', session: { id: id as SessionId, header: {}, snapshotEvents: () => [] } } as unknown as Agent
+      const scope = createScope(parentCtx, target, parent ? { parent } : undefined)
+      Object.assign(target, { ctx: scope.ctx })
+      h.live.set(id as SessionId, target)
+      return target
+    }
+    const worker = makeAgent('worker-ticket', presetScope.ctx, presetKey)
+    const router = makeAgent('router')
+    const watchdog = makeAgent('watchdog-patrol')
+    for (const agent of [worker, router, watchdog]) {
+      await h.ctx.serial(scopeTarget(agent, agent), 'agent/created', { agent, source: 'resume' })
+      // DSH 0.3.0's installCuaTools registers cua_run_code in each Agent's own scope (outside restrict).
+      agent.ctx.tools.register(tool('cua_run_code'))
+    }
+
+    // Activate deferred document and team tools for the Worker after decoration (as office skill / Team mode do).
+    documentTools.set(worker, ['document_render', 'document_convert', 'document_recalculate'])
+    teamTools.set(worker, ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
+
+    const visible = new Set(h.ctx.tools.getAll(worker).map(item => item.name))
+    for (const expected of ['apply_patch', 'web_fetch', 'subagent_fork', 'cordis_inspect', 'enter_worktree', 'exit_worktree',
+      'cua_run_code', 'document_render', 'document_convert', 'document_recalculate',
+      'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
+      expect(visible.has(expected), expected).toBe(true)
+    }
+    for (const blocked of ['ask_user_question', 'present', 'schedule_create']) expect(visible.has(blocked), blocked).toBe(false)
+
+    // Computer Use is allowed for a live Worker, blocked for Router and Watchdog, and blocked for the Worker once its Ticket ends.
+    const exec = (agent: Agent, name: string) => ({ name, arguments: {}, agent, callId: '1', signal: new AbortController().signal, definition: tool(name) }) as never
+    expect(h.ctx.tools.checkGuards(exec(worker, 'cua_run_code'))).toBeUndefined()
+    expect(h.ctx.tools.checkGuards(exec(router, 'cua_run_code'))?.reason).toContain('Worker Sessions')
+    expect(h.ctx.tools.checkGuards(exec(router, 'cua'))?.reason).toContain('Worker Sessions')
+    expect(h.ctx.tools.checkGuards(exec(watchdog, 'cua_run_code'))?.reason).toContain('Watchdog Sessions')
+    expect(h.ctx.tools.checkGuards(exec(watchdog, 'cua'))?.reason).toContain('Watchdog Sessions')
+    ticket.ended = { at: 'now', by: 'human', outcome: 'stopped' }
+    expect(h.ctx.tools.checkGuards(exec(worker, 'cua_run_code'))?.reason).toContain('Ticket ended')
   })
 })

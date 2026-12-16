@@ -32,9 +32,9 @@ The binding records the environment id and revision, selected integration Source
 
 The Router and owning Worker can read the saved selection audit through `ticket/<id>/execution`; it does not expose raw connection configuration or credentials. An attachment, resume, retry or restart keeps the same binding, directory and Session. Changes to environment configuration or Source routing apply to new Tickets only; there is no live migration. An explicitly disabled environment refuses execution, including resumed work and later Worker tool calls. This is a launch/tool admission check, not an OS kill switch for processes already running. Re-enabling it permits the old snapshot again; it does not upgrade that Ticket to the newest configuration.
 
-Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
+Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work (including `apply_patch`, `web_fetch`, spawned and forked subagents, Agent Teams, document tools, read-only `cordis_inspect`, and built-in Computer Use on macOS and Windows) and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
 
-The main Session uses `dsh-superagent-router`, with the same 5-second shell and job-wait limits and a smaller tool set for routing. Sessions retain the preset selected at creation. Worker subagents use DeepSeek Harness's `standard` preset.
+The main Session uses `dsh-superagent-router`, with the same 5-second shell and job-wait limits and a smaller tool set for routing. Sessions retain the preset selected at creation. Spawned worker subagents use DeepSeek Harness's `standard` preset; forked subagents reuse KV cache under `dsh-superagent-worker`.
 
 ### Background work and worker slots
 
