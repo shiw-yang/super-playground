@@ -18,11 +18,13 @@ Opening a blank managed Session in the Web UI can select the profile's default p
 
 Both presets run with `danger-full-access` as the operator's OS user and read messages from subscribed Threads. Account wrappers choose the agent's credentials by default; they do not isolate the process. A worker can execute programs by path and read the operator's home directory. For isolation, use a dedicated OS account containing only the agent's credentials.
 
+On macOS and Windows, the bundle enables DeepSeek Harness 0.3.0's built-in Computer Use (`ui-cua`) and its `computer-use` skill for Executor Sessions; operators can toggle Computer Use, manage per-application consent, and configure system keyboard/mouse input under **Plugins → Built-in plugin settings → Computer use**. On Linux, `ui-cua` stays disabled by platform guard unless an external provider or `dsh --profile cua-mcp` is configured. Router and Watchdog Sessions are guarded from invoking Computer Use tools.
+
 The settings groups, the management API and the configuration-reload rule are in [Configuration](../subsystems/configuration.md).
 
 ## Prerequisites
 
-- Node.js 22.19+ or 24+, pnpm, git 2.32+, Python 3.8+ and tmux
+- Node.js 24.22.3+ (or 26.13.1+), pnpm, git 2.32+, Python 3.8+ and tmux
 - GitHub CLI (`gh`) 2.48 or later. Source CLI fields must point to `gh` or `lark-cli` wrappers; the host relies on their subcommands and output formats.
 - A repository on github.com; GitHub Enterprise Server is not supported. To create a checkout per Ticket, keep a local clone from which the prepare command can add worktrees. Install `git-lfs` if that repository uses Git LFS.
 - A model provider configured for DeepSeek Harness. dsh-superagent uses the profile's default model unless the Eval or Execution settings name another.
@@ -75,7 +77,7 @@ The settings groups, the management API and the configuration-reload rule are in
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.3
+npm install -g @deepseek-ai/dsh@0.3.0-rc.2
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm install && pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null

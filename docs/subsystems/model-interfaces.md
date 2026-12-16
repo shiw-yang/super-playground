@@ -27,7 +27,7 @@ The main Session also has DeepSeek Harness's `skill`, `bash`, `read`, `read_imag
 
 New main Sessions use `dsh-superagent-router` (`ROUTER_PRESET`); the Watchdog uses `dsh-superagent-watchdog` (`WATCHDOG_PRESET`). Shell commands and job waits return after 5 seconds. If the Web UI selects another preset before the first turn, `Sessions` restores this preset, or `WORKER_PRESET` for a worker.
 
-The `noWait` guard in `src/app/sessions.ts` refuses main-Session shell commands that invoke `sleep` at a command position, shell `timeoutMs` above 30 seconds, and `job_output` waits above 5 seconds. Reports and job results arrive automatically, so waiting only delays incoming candidates.
+The `noWait` guard in `src/app/sessions.ts` refuses Computer Use (`cua`, `cua_run_code`), main-Session shell commands that invoke `sleep` at a command position, shell `timeoutMs` above 30 seconds, and `job_output` waits above 5 seconds. Reports and job results arrive automatically, so waiting only delays incoming candidates.
 
 Existing main Sessions on `standard` also need explicit timeouts for foreground commands and job waits; otherwise that preset's defaults hold the step for 60 and 30 seconds respectively. The host determines the current preset through `presetForSession`, falls back to the Session projection or header, and assumes `standard` if it cannot read the value.
 
@@ -46,7 +46,7 @@ Each Executor has six application tools:
 
 A hand-back returns `queued: false` if another Ticket still owns the message, or this Ticket never owned it. For example, a bot message went to Eval independently.
 
-The worker preset is defined in `cordis.patch.yml` and selected through `WORKER_PRESET`. `WORK_TOOLS` in `src/app/sessions.ts` retains available file, search, shell, job, web, skill, todo and subagent tools. Workers do not receive tools for asking or presenting to a person, changing the profile, scheduling work outside worker slots, starting or messaging other Sessions, or editing external documents. Tool calls are refused after the Ticket ends.
+The worker preset is defined in `cordis.patch.yml` and selected through `WORKER_PRESET`. `WORK_TOOLS` in `src/app/sessions.ts` retains available file (including `apply_patch`), search, shell, job, web (`web_search`, `web_fetch`), skill, todo, subagent (spawned and forked), Agent Team (`team_task_*`), Computer Use (`cua_run_code`, `cua`), document (`document_*`), read-only runtime inspection (`cordis_inspect`) and optional git worktree (`enter_worktree`, `exit_worktree`) tools, including `AgentToolRegistry`-backed tools that activate after decoration. Workers do not receive tools for asking or presenting to a person, changing the profile, scheduling work outside worker slots, or starting or messaging arbitrary other Sessions. Tool calls are refused after the Ticket ends.
 
 ### Watchdog tools and preset
 
@@ -57,7 +57,7 @@ The demo Watchdog Sessions ([Watchdog](watchdog.md)), one per task, use the `dsh
 | `watchdog_status` | Read the health entries, the Executor's load, the effect kinds with a waiting row, and the open Tickets with their stages, assignment ages and read pointers |
 | `watchdog_report` | Store a task's summary, evidence and proposals, keyed by its task id, and inject them into the main Session as a notice |
 
-The preset is defined in `cordis.patch.yml` and selected through `WATCHDOG_PRESET`. It has a 5-second shell and job waits like the worker's, read-only file tools, the `skill` tool and the skill catalog (filesystem and team skills), and no Source skills; the Watchdog's fixed prompt is complete, so it does not read the Router's or the Worker's prompt. Its task list comes from the `watchdog` settings block; the demo grants every main-Session tool, not a per-task authority level.
+The preset is defined in `cordis.patch.yml` and selected through `WATCHDOG_PRESET`. It has a 5-second shell and job waits like the worker's, read-only file tools, read-only `cordis_inspect`, the `skill` tool and the skill catalog (filesystem and team skills), and no Source skills; a tool guard refuses Computer Use (`cua`, `cua_run_code`). The Watchdog's fixed prompt is complete, so it does not read the Router's or the Worker's prompt. Its task list comes from the `watchdog` settings block; the demo grants every main-Session tool, not a per-task authority level.
 
 ### Result shapes and assessment context
 
