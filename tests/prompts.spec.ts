@@ -117,6 +117,9 @@ it('registers the built-in Source skills, Feishu only with a Feishu bot, before 
     const config = { ...defaultPrompts(), skills: { release: 'Tag releases.' } }
     const skills = promptsOf(store).skills(config)
     expect(skills.map(([name]) => name)).toEqual(['feishu', 'github', 'release'])
+    expect(skills[0]![1]).toContain('lark-cli skills read <name>')
+    expect(skills[0]![1]).toContain('`lark-doc`')
+    expect(skills[0]![1]).toContain('always pass `--as bot`')
     expect(skills[1]![1]).toContain('## CLI usage')
     expect(skills[2]![1]).toBe('Tag releases.')
     expect(new Prompts(store, () => 100000, variables, () => false).skills(config).map(([name]) => name)).toEqual(['github', 'release'])
