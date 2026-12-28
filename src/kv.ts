@@ -38,11 +38,16 @@ export const KV = {
     lastRun: family<string, [task: string]>('watchdog-last-run:'),
     report: family<{ at: string; summary: string; report: string; proposals?: string[] }, [task: string]>('watchdog-report:'),
   },
-  /** Environments owns immutable configuration snapshots and resolved identities; Executor alone records successful workspace preparation. */
+  /**
+   * Environments owns immutable configuration snapshots and resolved identities; Executor alone records successful workspace
+   * preparation, and the removal of an ended Ticket's directory under its environment's retention setting, until it is prepared again.
+   */
   execution: {
     snapshot: family<EnvironmentSnapshot, [environment: string, revision: string]>('environment-snapshot:'),
     accounts: family<EnvironmentAccounts, [environment: string, revision: string]>('environment-accounts:'),
-    prepared: family<{ revision: string; directory: string; legacy?: true }, [ticket: string]>('execution-prepared:'),
+    /** A successful preparation: its revision, directory and, since workspace retention, the directory's canonical path. */
+    prepared: family<{ revision: string; directory: string; legacy?: true; canonical?: string }, [ticket: string]>('execution-prepared:'),
+    removed: family<{ at: string; directory: string; revision: string }, [ticket: string]>('execution-removed:'),
   },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },

@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -10,7 +10,7 @@ import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
-import { mandateInstructions } from '../src/executor/dsh.ts'
+import { mandateInstructions, WORKSPACE_RECREATED } from '../src/executor/dsh.ts'
 import { masterPrompt } from '../src/app/context.ts'
 import { reference, testMachine } from './fixtures/deployment.ts'
 import type { Machine } from '../src/deployment.ts'
@@ -18,7 +18,7 @@ import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/policy.ts'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind, pollRound } from '../src/sources/github.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
@@ -422,6 +422,41 @@ it('stops a ticket on a person\'s instruction for good, and resumes an ended one
   expect(resumed.ended).toBeUndefined()
   expect(resumed.assignments).toHaveLength(2)
   expect(resumed.inputs.map(input => input.kind)).toContain('resumed')
+})
+
+it('removes an ended Ticket\'s directory once its environment\'s retention passes, and a resume prepares it again and says so', async () => {
+  // Without retention nothing is removed, and the workspace health entry never appears.
+  const kept = await acceptedTicket(feishu('40', '@bot 保留这个目录'))
+  await vi.waitFor(() => expect(runtime.store.get(KV.execution.prepared(kept.ticket.id))).toBeDefined())
+  await runTool(kept.sessionId, 'orchestrator_report', { state: 'dropped', summary: 'nothing to do' })
+  expect(await runtime.executor.sweepWorkspaces(Date.now() + 1e12)).toEqual([])
+  expect(existsSync(kept.ticket.execution!.directory)).toBe(true)
+  expect(runtime.health.workspaces).toBeUndefined()
+  // A retention edit applies to Tickets that already ended, and leaves the bound revision alone.
+  expect((await saveEnvironment({ retentionHours: 1 })).restarting).toBe(false)
+  const { ticket, sessionId } = await acceptedTicket()
+  await vi.waitFor(() => expect(runtime.store.get(KV.execution.prepared(ticket.id))).toBeDefined())
+  expect(ticket.execution!.environment!.revision).toBe(kept.ticket.execution!.environment!.revision)
+  await runTool(sessionId, 'orchestrator_report', { state: 'dropped', summary: 'not reproduced' })
+  const ended = Date.parse(runtime.store.tickets.get(ticket.id)!.ended!.at)
+  expect(await runtime.executor.sweepWorkspaces(ended + 3_599_000)).toEqual([])
+  // A turn that still runs in a Session, as these fake ones do until told otherwise, keeps its directory.
+  expect(await runtime.executor.sweepWorkspaces(ended + 3_600_000)).toEqual([])
+  for (const id of [kept.sessionId, sessionId]) agents.get(id)!.status = 'idle'
+  expect((await runtime.executor.sweepWorkspaces(ended + 3_600_000)).sort()).toEqual([kept.ticket.id, ticket.id].sort())
+  const directory = ticket.execution!.directory
+  expect(existsSync(directory)).toBe(false)
+  expect(runtime.store.get(KV.execution.prepared(ticket.id))).toBeUndefined()
+  expect(ticketDetail(viewsOf(runtime), ticket.id)).toMatchObject({ directory, directoryRemovedAt: expect.any(String) })
+  // A person's message resumes the Ticket: its directory is prepared again before its worker is told what happened.
+  await receive(feishu('41', '我这边还能复现', { mentions: [], root_id: 'om_1', sender_id: 'ou_guest' }))
+  await runtime.pump()
+  await vi.waitFor(() => expect(runtime.store.get(KV.execution.prepared(ticket.id))).toBeDefined())
+  expect(existsSync(directory)).toBe(true)
+  expect(runtime.store.get(KV.execution.removed(ticket.id))).toBeUndefined()
+  expect(ticketDetail(viewsOf(runtime), ticket.id)).not.toHaveProperty('directoryRemovedAt')
+  await vi.waitFor(() => expect(relays(sessionId).some(message => message.workspace_note === WORKSPACE_RECREATED)).toBe(true))
+  expect(relays(kept.sessionId).some(message => 'workspace_note' in message)).toBe(false)
 })
 
 it('tells live workers about policy changes instead of revoking them and restarts in-flight assessments', async () => {
@@ -1185,7 +1220,7 @@ it('counts a ticket whose directory the host prepared before prepare commands ex
   await runtime.engine.retryTicket(ticket.id)
   await runtime.idle()
   expect(subprocess.spawn.mock.calls.some(([spec]) => spec.argv[0] === 'sh')).toBe(false)
-  expect(runtime.store.get(KV.execution.prepared(ticket.id))).toEqual({ directory, revision: snapshot.revision })
+  expect(runtime.store.get(KV.execution.prepared(ticket.id))).toEqual({ directory, revision: snapshot.revision, canonical: realpathSync(directory) })
   expect(runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.state).toBe('running')
 })
 
@@ -1239,7 +1274,7 @@ it.each(['pending', 'failed-before-start'] as const)('does not adopt a partial l
   next.engine.retryTicket(ticket.id); await next.idle()
   expect(prepares().map(([spec]) => spec.argv)).toEqual([['sh', '-c', 'legacy-prepare'], ['sh', '-c', 'legacy-prepare']])
   expect(current().assignments.at(-1)!.state).toBe('running')
-  expect(next.store.get(KV.execution.prepared(ticket.id))).toEqual({ revision: current().execution!.environment!.revision, directory: workspace })
+  expect(next.store.get(KV.execution.prepared(ticket.id))).toEqual({ revision: current().execution!.environment!.revision, directory: workspace, canonical: realpathSync(workspace) })
   expect(agents.has(sessionId)).toBe(true)
   expect(readFileSync(partial, 'utf8')).toBe('keep this partial work')
 })

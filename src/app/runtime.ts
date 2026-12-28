@@ -149,7 +149,8 @@ export class Runtime extends Service implements SourceHost {
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() }, watchdog: { reload: () => this.watchdog.reload() } })
-      this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
+      this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'),
+        workspaces: board.claim('workspaces'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(),
         bindExecution: (ticket, outcome) => environments.bind(ticket, outcome), workerEnvironment: ticket => this.workerEnvironment(ticket), sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })

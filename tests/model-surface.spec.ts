@@ -16,7 +16,7 @@ import { Runtime } from '../src/app/runtime.ts'
 import { workerSessionId } from '../src/executor/dsh.ts'
 import { Store } from '../src/app/store.ts'
 import { Commands } from '../src/infra/commands.ts'
-import { inputMessage } from '../src/executor/dsh.ts'
+import { inputMessage, WORKSPACE_RECREATED } from '../src/executor/dsh.ts'
 import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
 import { WorkerEnvironmentScope } from '../src/infra/worker-environment.ts'
 import { IM_WORDS, NOTE_WORDS, checkedImText } from '../src/infra/text.ts'
@@ -292,6 +292,8 @@ function collect(host: Host, { a, b, workerA, workerB, refusal }: Awaited<Return
       surfaces.push({ where: `worker input ${kind}`, owner, role: 'worker', text })
     }
   }
+  // A resumed worker whose directory was removed under its environment's retention setting reads this beside its Assignment.
+  surfaces.push({ where: 'worker input workspace_note', owner: EXECUTOR, role: 'worker', text: WORKSPACE_RECREATED })
   return surfaces
 }
 

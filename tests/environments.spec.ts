@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Engine, UserError, type AssessmentOutcome, type Ticket, type Trigger } from '../src/core/index.ts'
-import { Environments, snapshotOf, type EnvironmentAccounts, type EnvironmentSnapshot } from '../src/app/environments.ts'
+import { Environments, executionIdentity, snapshotOf, type EnvironmentAccounts, type EnvironmentSnapshot } from '../src/app/environments.ts'
 import { Store, SCHEMA_VERSION } from '../src/app/store.ts'
 import { EnvironmentConfigSchema, ExecutionSelectionSchema, SettingsSchema } from '../src/policy.ts'
 import { KV } from '../src/kv.ts'
@@ -63,10 +63,44 @@ afterEach(async () => {
 it('separates scheduling and environment schemas, requiring explicit nonempty Router choices', () => {
   const defaults = SettingsSchema.parse({})
   expect(defaults.executor).toEqual({ model: null, maxWorkers: 3 })
-  expect(defaults.environments.default).toMatchObject({ githubSource: 'github', directory: '', prepare: '' })
+  expect(defaults.environments.default).toMatchObject({ githubSource: 'github', directory: '', prepare: '', retentionHours: null })
   expect(ExecutionSelectionSchema.safeParse({ mode: 'router', allowedEnvironmentIds: [] }).success).toBe(false)
   expect(ExecutionSelectionSchema.safeParse({ mode: 'router', allowedEnvironmentIds: ['a', 'a'] }).success).toBe(false)
   expect(EnvironmentConfigSchema.safeParse({ directory: '../outside' }).success).toBe(false)
+  for (const retentionHours of [0, -1, 1.5, 87_601, '24']) expect(EnvironmentConfigSchema.safeParse({ retentionHours }).success, String(retentionHours)).toBe(false)
+  for (const retentionHours of [1, 24, 87_600, null]) expect(EnvironmentConfigSchema.parse({ retentionHours }).retentionHours).toBe(retentionHours)
+})
+
+it('keeps snapshot revisions byte for byte as before retention existed, and never lets retention change one', () => {
+  // Captured on main before retention existed: a changed hash would rebind routing, stateDirs and stored snapshot keys.
+  const config = (retentionHours?: number | null) => SettingsSchema.parse({
+    environments: {
+      default: { title: 'Frontend', description: 'Frontend labels', prepare: 'prepare-frontend', githubSource: 'github',
+        ...retentionHours === undefined ? {} : { retentionHours } },
+      plain: { title: 'Documents', description: 'Local documents without a code repository', ...retentionHours === undefined ? {} : { retentionHours } },
+    },
+    sources: { github: { kind: 'github', enabled: true, config: { repository: 'acme/frontend', cli: '/configured/gh-frontend' } } },
+  })
+  for (const retentionHours of [undefined, null, 1, 72]) {
+    expect(snapshotOf(config(retentionHours), 'default', '/state').revision).toBe('92fc17d7e54f4dc64358f4d158e0cca7')
+    expect(snapshotOf(config(retentionHours), 'plain', '/state').revision).toBe('e40d0ce02f944439198a968b8f33f783')
+  }
+  expect(snapshotOf(SettingsSchema.parse({}), 'default', '/state').revision).toBe('6b3528c49861f6879f8976cbde1f527d')
+  expect(snapshotOf(config(72), 'default', '/state').config).not.toHaveProperty('retentionHours')
+  expect(executionIdentity(EnvironmentConfigSchema.parse({ retentionHours: 5 }))).toEqual({
+    title: 'Default', description: '', enabled: true, directory: '', prepare: '', blockedCommands: [], githubSource: null, feishuSource: null })
+})
+
+it('lets a retention edit leave Router choices and bound Tickets alone', () => {
+  const { store, environments, bind } = setup(), trigger = request('retained')
+  store.triggers.save(trigger)
+  const choices = environments.candidates(trigger)
+  const settings = store.settings()
+  store.saveSettings({ ...settings, environments: { ...settings.environments, plain: { ...settings.environments.plain!, retentionHours: 24 } } })
+  expect(environments.candidates(trigger).revision).toBe(choices.revision)
+  const ticket = bind(trigger, accepted({ environmentId: 'plain', executionRevision: choices.revision }))
+  expect(store.keys(KV.execution.snapshot)).toEqual([KV.execution.snapshot('plain', ticket.execution!.environment!.revision)])
+  expect(environments.snapshot(ticket).config).not.toHaveProperty('retentionHours')
 })
 
 it('resolves fixed Source binding in code and refuses a Router override before writing any snapshot', () => {

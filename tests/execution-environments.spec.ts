@@ -8,7 +8,7 @@ import type { SubprocessHandle, SubprocessRuntime, SubprocessSpawnSpec, Subproce
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { ToolsService, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry, NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +19,7 @@ import { Sessions, type SessionsHost } from '../src/app/sessions.ts'
 import { KV } from '../src/kv.ts'
 import type { Ticket } from '../src/core/index.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import type { Health } from '../src/sources/host.ts'
 import { deferred, waitUntil } from './fixtures/async.ts'
 
 const disposers: (() => unknown | Promise<unknown>)[] = []
@@ -296,7 +297,7 @@ describe('preparation readiness', () => {
     failed = false
     await h.launch()
     expect(h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh').map(([spec]) => spec.argv[2])).toEqual(['prepare-a', 'prepare-a'])
-    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace })
+    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace, canonical: realpathSync(h.workspace) })
     expect(h.ensure).toHaveBeenCalledTimes(1)
     await h.launch()
     expect(h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh')).toHaveLength(2)
@@ -332,7 +333,7 @@ describe('preparation readiness', () => {
     await h.launch()
     expect(prepareCalls).toBe(3)
     expect(h.ensure).toHaveBeenCalledTimes(1)
-    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace })
+    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace, canonical: realpathSync(h.workspace) })
     expect(readFileSync(join(h.workspace, 'partial'), 'utf8')).toBe('preserved')
   })
 
@@ -378,7 +379,7 @@ describe('preparation readiness', () => {
     await h.launch()
     expect(h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh')).toHaveLength(0)
     expect(h.ensure).toHaveBeenCalledTimes(1)
-    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace })
+    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace, canonical: realpathSync(h.workspace) })
     expect(readFileSync(join(h.workspace, 'partial'), 'utf8')).toBe('preserved')
   })
 
@@ -389,7 +390,7 @@ describe('preparation readiness', () => {
     await h.launch()
     expect(h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh')).toHaveLength(0)
     expect(h.native.spawn.mock.calls.some(([spec]) => spec.argv[0] === 'git')).toBe(true)
-    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace })
+    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace, canonical: realpathSync(h.workspace) })
     rmSync(h.workspace, { recursive: true })
     await h.launch()
     expect(h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh')).toHaveLength(1)
@@ -478,5 +479,170 @@ describe('preparation readiness', () => {
     expect(h.ctx.tools.checkGuards(exec(watchdog, 'cua'))?.reason).toContain('Watchdog Sessions')
     ticket.ended = { at: 'now', by: 'human', outcome: 'stopped' }
     expect(h.ctx.tools.checkGuards(exec(worker, 'cua_run_code'))?.reason).toContain('Ticket ended')
+  })
+})
+
+/** An ended Ticket in an `alerts` environment whose scratch directory links into a shared knowledge base outside the root. */
+async function retentionFixture(hours: number | null = 24) {
+  const h = await mounted(), base = mkdtempSync(join(tmpdir(), 'scoped-retention-'))
+  disposers.push(() => rmSync(base, { recursive: true, force: true }))
+  const root = join(base, 'work'), kb = join(base, 'alerts-kb'), name = 'triage-0123456789ab', workspace = join(root, name)
+  mkdirSync(join(kb, 'runbooks'), { recursive: true }); writeFileSync(join(kb, 'runbooks', 'redis.md'), 'keep me')
+  mkdirSync(workspace, { recursive: true }); symlinkSync(kb, join(workspace, 'kb')); writeFileSync(join(workspace, 'report.md'), 'triage')
+  const records = new Map<string, unknown>(), endedAt = '2026-12-01T00:00:00.000Z'
+  const ticket: Ticket = { id: 'ticket', title: 'Triage', decisionId: 'decision', channels: [], createdAt: endedAt, updatedAt: endedAt,
+    origin: { triggerId: 'missing', triggerIds: [] }, assignments: [{ id: 'assignment', state: 'ended', createdAt: endedAt }],
+    inputs: [], undelivered: [], ended: { at: endedAt, by: 'executor', outcome: 'completed' },
+    mandate: { strength: 'explicit', basis: { via: 'listed' }, policyVersion: 'v1', actor: { source: 'feishu', id: 'alice' }, scope: 'triage' },
+    execution: { name, directory: workspace, assignment: '',
+      environment: { id: 'alerts', revision: 'revision-a', sources: {}, sourceId: 'feishu', selectedBy: 'fixed', routingRevision: 'route' } } }
+  records.set(KV.execution.snapshot('alerts', 'revision-a'), { id: 'alerts', revision: 'revision-a', directory: root, config: {} })
+  records.set(KV.execution.prepared('ticket'), { revision: 'revision-a', directory: workspace, canonical: realpathSync(workspace) })
+  const state = { settings: SettingsSchema.parse({ environments: { alerts: { title: 'Alerts', retentionHours: hours } } }), paused: false }
+  let health: Health | undefined
+  const workspaces = { get: () => health, set: (value: Health) => { health = value }, release: () => {} }
+  const handlers = new Map<string, (payload: { ticketId: string; assignmentId: string }) => Promise<void>>()
+  const workerEnvironment = vi.fn(async () => ({ prepare: 'prepare-a', env: { PROFILE: 'a' } }))
+  const ensure = vi.fn(async () => ({ inbox: { remove: () => {} } })), prompt = vi.fn(async (..._args: unknown[]) => {})
+  const keys = vi.fn((family: { prefix: string }) => [...records.keys()].filter(key => key.startsWith(family.prefix)))
+  const host = { context: h.ctx, machine: { stateDir: base }, lifetime: new AbortController().signal, closing: () => false,
+    paused: () => state.paused,
+    store: { tickets: { get: (id: string) => id === ticket.id ? ticket : undefined, open: () => ticket.ended ? [] : [ticket] },
+      triggers: { get: () => undefined }, settings: () => state.settings, keys,
+      get: (key: string) => records.get(key), set: (key: string, value: unknown) => records.set(key, value),
+      delete: (key: string) => { records.delete(key) }, atomic: (run: () => unknown) => run() },
+    effects: { handle: (kind: string, run: (payload: { ticketId: string; assignmentId: string }) => Promise<void>) => handlers.set(kind, run) },
+    sessions: { ensure, prompt, holds: async () => true, relay: vi.fn() }, workerEnvironment, bindExecution: () => ticket.execution,
+    engine: { report: vi.fn(), assignmentStarted: vi.fn() }, sourceLink: async () => ({}), repliedTo: () => undefined, workspaces,
+  } as unknown as ExecutorHost
+  const executor = new DshExecutor(host)
+  disposers.push(() => executor.dispose())
+  const due = Date.parse(endedAt) + 25 * 3_600_000
+  /** A person's message resumed the ticket: it is open again with a pending Assignment. */
+  const resume = () => {
+    delete ticket.ended
+    ticket.assignments.push({ id: 'assignment-2', state: 'pending', createdAt: endedAt })
+    return handlers.get('launch')!({ ticketId: ticket.id, assignmentId: 'assignment-2' })
+  }
+  const sh = () => h.native.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh')
+  return { ...h, executor, ticket, records, state, root, kb, workspace, name, due, workspaces, workerEnvironment, ensure, prompt, keys, resume, sh }
+}
+
+describe('workspace retention', () => {
+  it('removes a due ended Ticket directory without following links into a shared knowledge base, and records the removal', async () => {
+    const h = await retentionFixture()
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual(['ticket'])
+    expect(existsSync(h.workspace)).toBe(false)
+    expect(readFileSync(join(h.kb, 'runbooks', 'redis.md'), 'utf8')).toBe('keep me')
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeUndefined()
+    expect(h.records.get(KV.execution.removed('ticket'))).toEqual({ at: expect.any(String), directory: h.workspace, revision: 'revision-a' })
+    expect(h.workerEnvironment).not.toHaveBeenCalled()
+    // Nothing is left to remove on the next sweep.
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual([])
+  })
+
+  it('reads no marker and touches no file while no environment sets retention', async () => {
+    const h = await retentionFixture(null)
+    await expect(h.executor.sweepWorkspaces(h.due + 1e12)).resolves.toEqual([])
+    expect(h.keys).not.toHaveBeenCalled()
+    expect(existsSync(h.workspace)).toBe(true)
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeDefined()
+  })
+
+  it.each([
+    { name: 'an open Ticket', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => { delete h.ticket.ended } },
+    { name: 'a Ticket not yet due', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => { h.ticket.ended!.at = new Date(h.due - 3_600_000).toISOString() } },
+    { name: 'a legacy marker', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.records.set(KV.execution.prepared('ticket'), { revision: 'revision-a', directory: h.workspace, legacy: true }) } },
+    { name: 'paused processing', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => { h.state.paused = true } },
+    { name: 'a person\'s message waiting to resume it', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.ticket.inputs.push({ id: 'input', kind: 'trigger', triggerId: 'trigger', at: 'now', human: true }); h.ticket.undelivered.push('input') } },
+    { name: 'a running turn in its Session', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.live.set('worker-ticket' as SessionId, { id: 'worker-ticket', status: 'running' } as unknown as Agent) } },
+    { name: 'a running shell job of its Session', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.ctx.provide('jobs', { list: () => [{ id: 'job', owner: 'worker-ticket', status: 'running' }] } as never) } },
+    { name: 'an environment that no longer exists', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.state.settings = SettingsSchema.parse({ environments: { other: { retentionHours: 1 } } }) } },
+    { name: 'a marker for another directory', change: (h: Awaited<ReturnType<typeof retentionFixture>>) => {
+      h.records.set(KV.execution.prepared('ticket'), { revision: 'revision-a', directory: join(h.root, 'other') }) } },
+  ])('leaves the directory and marker of $name alone', async ({ change }) => {
+    const h = await retentionFixture()
+    change(h)
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual([])
+    expect(existsSync(join(h.workspace, 'report.md'))).toBe(true)
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeDefined()
+    expect(h.records.get(KV.execution.removed('ticket'))).toBeUndefined()
+  })
+
+  it('refuses a root swapped for a link since preparation, reporting it after repeated failures and recovering once it stops', async () => {
+    const h = await retentionFixture()
+    rmSync(h.root, { recursive: true }); mkdirSync(join(h.kb, h.name)); writeFileSync(join(h.kb, h.name, 'shared.md'), 'shared'); symlinkSync(h.kb, h.root)
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual([])
+      expect(h.workspaces.get()?.state, `attempt ${attempt}`).toBe(attempt < 3 ? undefined : 'error')
+    }
+    expect(h.workspaces.get()?.detail).toContain('ticket')
+    expect(readFileSync(join(h.kb, h.name, 'shared.md'), 'utf8')).toBe('shared')
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeDefined()
+    h.state.settings = SettingsSchema.parse({ environments: { alerts: { title: 'Alerts', retentionHours: null } } })
+    await h.executor.sweepWorkspaces(h.due)
+    expect(h.workspaces.get()?.state).toBe('ready')
+  })
+
+  it('has git remove a linked worktree under the pinned environment, and waits while that environment refuses execution', async () => {
+    const h = await retentionFixture()
+    writeFileSync(join(h.workspace, '.git'), 'gitdir: /repository/.git/worktrees/triage\n')
+    h.native.spawn.mockImplementation(spec => {
+      if (spec.argv.join(' ') === 'git worktree remove --force .') rmSync(spec.cwd!, { recursive: true, force: true })
+      return output()
+    })
+    h.workerEnvironment.mockRejectedValueOnce(new Error('environment disabled'))
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual([])
+    expect(existsSync(join(h.workspace, '.git'))).toBe(true)
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeDefined()
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual(['ticket'])
+    const removal = h.native.spawn.mock.calls.find(([spec]) => spec.argv[0] === 'git')![0]
+    expect([removal.argv, removal.cwd, removal.env?.PROFILE]).toEqual([['git', 'worktree', 'remove', '--force', '.'], h.workspace, 'a'])
+    expect(existsSync(h.workspace)).toBe(false)
+    expect(readFileSync(join(h.kb, 'runbooks', 'redis.md'), 'utf8')).toBe('keep me')
+  })
+
+  it('clears a marker whose directory is already gone, such as after a crash between removal and marker, without recording a removal', async () => {
+    const h = await retentionFixture()
+    rmSync(h.workspace, { recursive: true })
+    await expect(h.executor.sweepWorkspaces(h.due)).resolves.toEqual(['ticket'])
+    expect(h.records.get(KV.execution.prepared('ticket'))).toBeUndefined()
+    expect(h.records.get(KV.execution.removed('ticket'))).toBeUndefined()
+  })
+
+  it('makes a resume wait for a running removal, then prepares the directory again and tells the worker', async () => {
+    const h = await retentionFixture()
+    writeFileSync(join(h.workspace, '.git'), 'gitdir: /repository/.git/worktrees/triage\n')
+    const removing = deferred()
+    h.native.spawn.mockImplementation(spec => {
+      if (spec.argv.join(' ') !== 'git worktree remove --force .') return output()
+      return { ...output(), done: removing.promise.then(() => { rmSync(spec.cwd!, { recursive: true, force: true }); return { exitCode: 0, signal: null } }) }
+    })
+    const sweep = h.executor.sweepWorkspaces(h.due)
+    await waitUntil(() => h.native.spawn.mock.calls.some(([spec]) => spec.argv[0] === 'git'))
+    const launch = h.resume()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(h.sh()).toHaveLength(0)
+    removing.resolve()
+    await expect(sweep).resolves.toEqual(['ticket'])
+    await launch
+    expect(h.sh().map(([spec]) => spec.argv[2])).toEqual(['prepare-a'])
+    expect(h.records.get(KV.execution.prepared('ticket'))).toEqual({ revision: 'revision-a', directory: h.workspace, canonical: realpathSync(h.workspace) })
+    expect(h.records.get(KV.execution.removed('ticket'))).toBeUndefined()
+    const message = JSON.parse(String(h.prompt.mock.calls.at(-1)![2])) as Record<string, unknown>
+    expect(message).toMatchObject({ ticket_id: 'ticket', assignment: 2, workspace_note: expect.stringContaining('retention') })
+  })
+
+  it('says nothing of a removal when a resumed directory was never removed', async () => {
+    const h = await retentionFixture()
+    await h.resume()
+    expect(h.sh()).toHaveLength(0)
+    const message = JSON.parse(String(h.prompt.mock.calls.at(-1)![2])) as Record<string, unknown>
+    expect(message).not.toHaveProperty('workspace_note')
   })
 })

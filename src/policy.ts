@@ -111,6 +111,11 @@ export const EnvironmentConfigSchema = z.object({
   blockedCommands: z.array(CommandNameSchema).max(100).default([]),
   githubSource: ConfigurationIdSchema.nullable().default(null),
   feishuSource: ConfigurationIdSchema.nullable().default(null),
+  /**
+   * Hours after a Ticket ended before its directory is removed, or `null` to keep it forever. Operational, not execution
+   * identity: `executionIdentity` leaves it out of the pinned snapshot and its revision, and the sweep reads current settings.
+   */
+  retentionHours: z.number().int().min(LIMITS.retentionHours.min).max(LIMITS.retentionHours.max).nullable().default(null),
 }).strict()
 export type EnvironmentConfig = z.infer<typeof EnvironmentConfigSchema>
 /** Scheduling settings shared by all environments; execution paths and account choices belong to environments. */

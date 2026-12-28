@@ -260,7 +260,7 @@ describe('settings migration', () => {
       eval: { mode: 'auto', timeoutSeconds: 90, model: { provider: 'p', model: 'm' } },
       executor: { model: null, maxWorkers: 5 },
       environments: { default: { title: 'Default', description: '', enabled: true, directory: '', prepare: '', blockedCommands: [],
-        githubSource: 'github', feishuSource: null } },
+        githubSource: 'github', feishuSource: null, retentionHours: null } },
       watchdog: { enabled: false, model: null, tasks: [
         { id: 'patrol', schedule: '*/15 * * * *', prompt: '', enabled: true },
         { id: 'daily', schedule: '0 9 * * *', prompt: '', enabled: true },
