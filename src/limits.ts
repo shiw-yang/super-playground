@@ -5,6 +5,8 @@ export const LIMITS = {
   evalTimeoutSeconds: { min: 30, max: 600 },
   maxWorkers: { min: 1, max: 16 },
   prepareCommand: 4000,
+  /** Hours an ended Ticket's directory is kept before the workspace sweep removes it: one hour to ten years. */
+  retentionHours: { min: 1, max: 87_600 },
   promptMaxChars: { min: 1000, max: 1_000_000 },
   admissionContextMaxPages: { min: 1, max: 100 },
   admissionContextTimeoutMs: { min: 1, max: 90_000 },

@@ -62,6 +62,24 @@ A failed command fails the Ticket and records its output. A retry or a person's 
 
 Migration preserves old directory paths and grants one-time legacy adoption only when historical Assignments show that execution actually started or used the workspace. A matching directory then passes the git checks before the legacy flag is consumed into a normal prepared marker. A pending Ticket or one that failed before execution started does not earn adoption merely because a partial directory exists; its pinned prepare command must succeed. New Tickets never use an existence-only shortcut.
 
+### Workspace retention
+
+By default a Ticket's directory stays after the Ticket ends, so a person's later message can resume work in the same checkout. An environment whose `retentionHours` is set removes each ended Ticket's directory that many hours after the Ticket ended. The setting is read from current settings on every sweep, so it also applies to Tickets that ended before it was set; it is not part of the bound snapshot and changes no revision (see [Configuration](configuration.md#named-local-environments)).
+
+The Executor sweeps a minute after start and then every ten minutes, removing at most 20 directories per sweep. While processing is paused or the host stops it does nothing, and while no environment sets `retentionHours` it reads no marker and touches no file. Its candidates are the Tickets with a preparation marker, which are the directories this host prepared and has not removed. A directory is removed only when all of these hold:
+
+- the Ticket has ended, and its environment still exists and sets `retentionHours`, which have passed since the end;
+- its marker is not a legacy marker from migration, and names the Ticket's own directory;
+- no person's message waits to resume it;
+- nothing of its worker runs: no launch or wake, no stop of background work, no shell job left to a person, no turn in its Session and no shell job of its Session;
+- the directory is the entry named after the Ticket directly inside the bound snapshot's root, by path, and its parent resolves to the root's canonical path; a directory prepared since retention existed must also still resolve to the canonical path recorded at its preparation, so a root swapped for a symbolic link elsewhere is refused.
+
+A removal never follows a symbolic link: a link in the directory's place is unlinked, and links inside it, such as one to a shared knowledge base, are removed themselves and never what they point to. A linked git worktree, whose `.git` is a file, is first removed with `git worktree remove --force` under the Ticket's pinned environment, so the repository forgets it; its branch stays. While that environment refuses execution, such as when it is disabled, a worktree waits for a later sweep; a plain directory does not need the environment and is removed anyway.
+
+The directory goes first; then one transaction replaces the preparation marker with a record of the removal. A crash in between leaves a marker whose directory is missing, which both preparation and the next sweep treat as missing. A marker whose directory is already gone is cleared without a removal record. A directory that cannot be removed keeps its marker and is tried again on each sweep; after three failures in a row, the `workspaces` health entry reports it.
+
+A person's message resumes the ended Ticket as usual. Its launch waits for a removal that is running, finds no marker and runs the pinned prepare command again, as for a missing directory. The worker's first message of the new Assignment then carries a `workspace_note` saying that the directory was prepared again and unpushed files are gone, and the removal record is cleared. A prepare command that cannot repeat, such as `git worktree add -b` for a branch that already exists, fails the resumed Ticket with its output, so enable retention only for environments whose prepare command is safe to run again. The Ticket page shows when the directory was removed until it is prepared again. Worker Sessions, revision state directories, branches and database records are not removed. The reasons for this design, and its cost, are in [the design note](../../.agents/notes/implemented/2026-12-29-workspace-retention.md).
+
 ### Concurrency
 
 A Ticket holds a worker slot from the start of a launch, including preparation, or from the delivery that wakes its idle Executor. It also holds the slot throughout an active turn.

@@ -154,7 +154,8 @@ it('saves Eval, Executor and environment blocks independently and inserts a vari
   expect(field<HTMLTextAreaElement>(zh.prepareCommand).value).toBe('git worktree add "$DSH_SUPERAGENT_DIR"')
   await click(find(zh.save, '#dt-environment-default button'))
   expect(server.settings.environments.default).toEqual({ title: 'Default', description: '', enabled: true, directory: '/srv/work',
-    prepare: 'git worktree add "$DSH_SUPERAGENT_DIR"', blockedCommands: ['gh-personal', 'gh.other'], githubSource: 'github', feishuSource: null })
+    prepare: 'git worktree add "$DSH_SUPERAGENT_DIR"', blockedCommands: ['gh-personal', 'gh.other'], githubSource: 'github', feishuSource: null,
+    retentionHours: null })
   expect(server.requests.filter(request => request.method === 'PUT').map(request => [request.path,
     (request.body as { revision: number }).revision])).toEqual([['settings/eval', 1], ['settings/executor', 0], ['settings/environment:default', 0]])
 })

@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { mkdir, rmdir, stat } from 'node:fs/promises'
+import { mkdir, realpath, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
@@ -19,6 +19,8 @@ import { WorktreeNameSchema } from '../app/assessment.ts'
 import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { cancelled, collectJob, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
+import { awaitsResume, containedDirectory, removeTicketDirectory, retentionDue, RETENTION_BATCH, RETENTION_FAILURES, RETENTION_FIRST_MS,
+  RETENTION_SWEEP_MS } from './retention.ts'
 
 const now = (): string => new Date().toISOString()
 /** Returns the worker session ID (`worker-<ticketId>`) for a ticket. */
@@ -63,11 +65,13 @@ export interface ExecutorHost {
   /** Where the Executor reports what happened to Assignments and Inputs. */
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report'
     | 'assignmentInterrupted'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'get' | 'set' | 'delete' | 'settings' | 'atomic' | 'afterCommit'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'get' | 'set' | 'delete' | 'keys' | 'settings' | 'atomic' | 'afterCommit'>
   /** Durable effect queue through which launches and input deliveries run. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
   readonly health: HealthEntry
+  /** The `workspaces` health entry, which reports repeated failures to remove an ended Ticket's directory under retention. */
+  readonly workspaces: HealthEntry
   readonly machine: Pick<Machine, 'stateDir'>
   readonly lifetime: AbortSignal
   /** Session manager for worker sessions and for relaying worker reports to the main Session. */
@@ -138,6 +142,9 @@ const RESUMED = 'This ticket ended earlier and the message that follows, on its 
   + 'for another ticket, hand it back with orchestrator_trigger_handback and report dropped; if it needs nothing, such as thanks, '
   + 'report dropped without a message. Report ready when the follow-up is done. Do not repeat completed work.'
 const RETRIED = 'A person retried this ticket. Continue the assignment from the current worktree, git history and PR state.'
+/** The note a resumed worker reads when its directory was removed under retention and prepared again. */
+export const WORKSPACE_RECREATED = 'This ticket\'s directory was removed under its environment\'s retention setting after the ticket ended, and was '
+  + 'prepared again: files that were not pushed or saved elsewhere are gone.'
 /** Formats a policy-change input for the worker; inputs recorded before `effect` existed fall back to a general notice. */
 function policyMessage(effect?: PolicyEffect): string {
   if (!effect) return 'Policy change: the access or admission rules changed. Check that the remaining work stays within the assignment.'
@@ -200,6 +207,8 @@ export class WorkerSlots {
   }
   /** Releases `ticketId`'s starting slot once its worker session is running or the launch/wake attempt has ended. */
   free(ticketId: string): void { this.starting.delete(ticketId) }
+  /** Whether a launch or wake of `ticketId` holds a starting slot. */
+  holds(ticketId: string): boolean { return this.starting.has(ticketId) }
 }
 
 /**
@@ -226,8 +235,15 @@ export class DshExecutor implements Executor {
   private readonly left = new Map<string, { jobs: Set<string>; collect: AbortController }>()
   /** When a person's message typed into a worker's Session last started a turn, by ticket. */
   private readonly personal = new Map<string, string>()
-  /** The timers of workers that go on after a passing failure, which dispose clears. */
+  /** The timers of workers that go on after a passing failure, and of workspace sweeps, which dispose clears. */
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  /** Removals of ended Tickets' directories under retention that run, by ticket, which a preparation of the ticket waits for. */
+  private readonly cleaning = new Map<string, Promise<void>>()
+  /** The workspace sweep that runs, which a concurrent request joins. */
+  private sweeping?: Promise<string[]>
+  /** Consecutive failed removals, by ticket, which the `workspaces` health entry reports once one reaches `RETENTION_FAILURES`. */
+  private readonly removalFailures = new Map<string, number>()
+  private disposed = false
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
   constructor(private readonly host: ExecutorHost) {
     this.slots = new WorkerSlots(() => host.store.tickets.open().filter(ticket => this.working(ticket)).map(ticket => ticket.id),
@@ -251,13 +267,15 @@ export class DshExecutor implements Executor {
     const directory = ticket.execution?.directory ?? ''
     const revision = ticket.execution?.environment?.revision
     if (!directory || !revision) throw new Error('The Ticket has no bound execution environment')
+    // A removal under retention that runs finishes first, so preparation never races it on the same directory.
+    await this.cleaned(ticket.id)
     const { prepare, env } = await this.host.workerEnvironment(ticket)
     const scope = workerEnvironmentScope(this.host.context)
     const prepared = this.host.store.get(KV.execution.prepared(ticket.id))
     const exists = await stat(directory).then(value => value.isDirectory(), () => false)
     if (exists && prepared?.directory === directory && prepared.revision === revision) {
       await scope.run(env, () => verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime, env))
-      if (prepared.legacy) this.host.store.set(KV.execution.prepared(ticket.id), { revision, directory })
+      if (prepared.legacy) this.host.store.set(KV.execution.prepared(ticket.id), { revision, directory, canonical: await realpath(directory) })
       return
     }
     // A previous success no longer proves readiness: clear it before preparation can leave partial work.
@@ -274,7 +292,12 @@ export class DshExecutor implements Executor {
       })
     await mkdir(directory, { recursive: true })
     await scope.run(env, () => verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime, env))
-    this.host.store.set(KV.execution.prepared(ticket.id), { revision, directory })
+    // The canonical path, which a removal under retention requires again, so a root swapped for a link elsewhere is refused.
+    const canonical = await realpath(directory)
+    this.host.store.atomic(() => {
+      this.host.store.set(KV.execution.prepared(ticket.id), { revision, directory, canonical })
+      this.host.store.delete(KV.execution.removed(ticket.id))
+    })
   }
   /** Enqueues a `launch` effect for an accepted or resumed assignment; launches start in queue order as worker slots free up. */
   start(ticket: Ticket, assignment: Assignment): void {
@@ -399,6 +422,108 @@ export class DshExecutor implements Executor {
     const stopping = this.stopping.get(ticketId)
     if (stopping) await until(stopping, this.host.lifetime)
   }
+  /** Wait for a removal of the ticket's directory under retention that runs, unless the host stops first. */
+  private async cleaned(ticketId: string): Promise<void> {
+    const cleaning = this.cleaning.get(ticketId)
+    if (cleaning) await until(cleaning, this.host.lifetime)
+  }
+  /** Schedules the next workspace sweep after `ms`, unless the Executor was disposed. */
+  private scheduleSweep(ms: number): void {
+    if (this.disposed) return
+    this.after(ms, () => {
+      void this.sweepWorkspaces().catch((error: unknown) => {
+        this.host.workspaces.set({ state: 'error', detail: `A workspace sweep failed: ${String(error)}`, at: now() })
+      }).finally(() => { this.scheduleSweep(RETENTION_SWEEP_MS) })
+    })
+  }
+  /**
+   * Removes the directories of ended Tickets whose environment's current `retentionHours` have passed since they ended, at
+   * most `RETENTION_BATCH` per sweep. Does nothing while processing is paused or the host stops, and reads no marker and
+   * touches no file while no environment sets retention. A concurrent call joins the sweep that runs.
+   * @param at - The time the sweep judges against, in milliseconds; tests pass their own.
+   * @returns The ids of the Tickets whose directories this sweep removed.
+   */
+  sweepWorkspaces(at = Date.now()): Promise<string[]> {
+    return this.sweeping ??= this.sweep(at).finally(() => { this.sweeping = undefined })
+  }
+  private async sweep(at: number): Promise<string[]> {
+    const { store, workspaces } = this.host
+    const held = () => this.host.closing() || this.host.paused() || this.disposed
+    if (held()) return []
+    const retained = Object.values(store.settings().environments).some(config => config.retentionHours !== null)
+    const names = retained ? store.keys(KV.execution.prepared) : []
+    const removed: string[] = []
+    for (const name of names) {
+      if (removed.length >= RETENTION_BATCH || held()) break
+      const ticketId = name.slice(KV.execution.prepared.prefix.length)
+      try {
+        if (await this.removeWorkspace(ticketId, at)) removed.push(ticketId)
+        this.removalFailures.delete(ticketId)
+      } catch (error) {
+        const failures = (this.removalFailures.get(ticketId) ?? 0) + 1
+        this.removalFailures.set(ticketId, failures)
+        if (failures >= RETENTION_FAILURES) workspaces.set({ state: 'error', at: now(), detail: `The directory of Ticket ${ticketId} `
+          + `could not be removed ${failures} times in a row: ${error instanceof Error ? error.message : String(error)}` })
+      }
+    }
+    // A Ticket whose marker went, such as by preparing it again, or a setting that keeps directories again, fails no more.
+    const scanned = new Set(names.map(name => name.slice(KV.execution.prepared.prefix.length)))
+    for (const ticketId of this.removalFailures.keys()) if (!scanned.has(ticketId)) this.removalFailures.delete(ticketId)
+    if (workspaces.get()?.state === 'error' && ![...this.removalFailures.values()].some(count => count >= RETENTION_FAILURES)) {
+      workspaces.set({ state: 'ready', detail: 'Ended Ticket directories are removed as their environments retain them', at: now() })
+    }
+    return removed
+  }
+  /**
+   * Removes one ended Ticket's directory once it is due and nothing uses it, then in one transaction replaces its preparation
+   * marker with a removal record. The directory goes first: a crash between leaves a marker whose directory is missing,
+   * which preparation and the next sweep both treat as absent. A preparation of the Ticket waits for the removal.
+   * @returns Whether its marker was cleared.
+   * @throws RetentionRefused when the directory is not inside its pinned root, and any error of the removal itself.
+   */
+  private async removeWorkspace(ticketId: string, at: number): Promise<boolean> {
+    const { store } = this.host
+    const ticket = store.tickets.get(ticketId), marker = store.get(KV.execution.prepared(ticketId))
+    const execution = ticket?.execution, binding = execution?.environment
+    // A legacy marker was never verified by this version: its directory is left alone.
+    if (!ticket || !marker || marker.legacy || !execution || !binding || marker.directory !== execution.directory
+      || !this.removable(ticket, at)) return false
+    const snapshot = store.get(KV.execution.snapshot(binding.id, binding.revision))
+    if (!snapshot) return false
+    const exists = await containedDirectory(execution.directory, snapshot.directory, execution.name, marker.canonical)
+    // A person's message may have resumed it, or someone may have started work in its Session, while the checks ran.
+    const current = store.tickets.get(ticketId)
+    if (!current || !this.removable(current, at) || store.get(KV.execution.prepared(ticketId))?.directory !== execution.directory) return false
+    let done!: () => void
+    this.cleaning.set(ticketId, new Promise<void>(resolve => { done = resolve }))
+    try {
+      const removed = exists ? await removeTicketDirectory(execution.directory, () => this.removeWorktree(current, execution.directory)) : 'absent'
+      store.atomic(() => {
+        store.delete(KV.execution.prepared(ticketId))
+        if (removed !== 'absent') store.set(KV.execution.removed(ticketId), { at: now(), directory: execution.directory, revision: binding.revision })
+      })
+    } finally { this.cleaning.delete(ticketId); done() }
+    return true
+  }
+  /**
+   * Whether an ended Ticket's directory is due under its environment's current retention, no person's message waits to
+   * resume it, and nothing of its worker runs: no launch or wake, no stop or look at background work, no job left to a
+   * person, no turn in its Session and no shell job.
+   */
+  private removable(ticket: Ticket, at: number): boolean {
+    const hours = this.host.store.settings().environments[ticket.execution?.environment?.id ?? '']?.retentionHours
+    if (!retentionDue(ticket, hours, at) || awaitsResume(ticket)) return false
+    const id = ticket.id, sessionId = workerSessionId(id), agent = this.host.context.agents.get(sessionId as SessionId)
+    return !this.slots.holds(id) && !this.stopping.has(id) && !this.settling.has(id) && !this.left.has(id) && !this.cleaning.has(id)
+      && (!agent || agent.status === 'idle') && !runningJobs(this.host.context, sessionId).length
+  }
+  /** Has git remove a linked worktree under the Ticket's pinned environment, which refuses a disabled environment until it is enabled again. */
+  private async removeWorktree(ticket: Ticket, directory: string): Promise<void> {
+    const { env } = await this.host.workerEnvironment(ticket)
+    const signal = AbortSignal.any([this.host.lifetime, AbortSignal.timeout(60_000)])
+    await workerEnvironmentScope(this.host.context).run(env, () =>
+      runAsWorker(this.host.context.subprocess, ['git', 'worktree', 'remove', '--force', '.'], directory, signal, env))
+  }
   /**
    * On a host stop, for a bounded time: stop each loaded worker's background work, keeping its inbox; then end the collecting
    * of the jobs left to a person, which were killed, and cancel a worker turn that started meanwhile, keeping its inbox.
@@ -446,6 +571,10 @@ export class DshExecutor implements Executor {
     const source = sourceTrigger(this.host, ticket)
     const workspace = ticket.execution?.directory ?? ''
     if (!current()) return
+    // A removal under retention that runs finishes first; a directory it removed is prepared again below, which the worker is told.
+    await this.cleaned(ticket.id)
+    if (!current()) return
+    const recreated = !!this.host.store.get(KV.execution.removed(ticket.id))
     // Only a successful revision-bound preparation (or an explicit legacy migration marker) permits reuse.
     await this.prepareDirectory(ticket)
     if (!current()) return
@@ -464,7 +593,8 @@ export class DshExecutor implements Executor {
     const later = ticket.assignments.length > 1
     const told = later && await this.host.sessions.holds(sessionId, first)
     if (!current()) return
-    const retried = ticket.assignments.at(-2)?.endedReason === 'retried' ? { note: RETRIED } : {}
+    const retried = { ...ticket.assignments.at(-2)?.endedReason === 'retried' ? { note: RETRIED } : {},
+      ...recreated ? { workspace_note: WORKSPACE_RECREATED } : {} }
     const assignmentText = ticket.execution?.assignment ?? ''
     const { text: brief, chars, read } = capped(assignmentText, ASSIGNMENT_CHARS, `ticket/${ticket.id}/assignment`)
     const card = told || !source ? undefined : await this.triggerCard(ticket, source.id)
@@ -521,9 +651,11 @@ export class DshExecutor implements Executor {
       if (this.retries(assignment.id, error)) { this.resumeAfter(ticket.id, assignment.id, error); return }
       void this.background(Promise.resolve().then(() => { this.failed(ticket.id, String(error)) }))
     }))
+    this.scheduleSweep(RETENTION_FIRST_MS)
   }
-  /** Unsubscribes from host agent events and clears any pending transient-retry timers. */
+  /** Unsubscribes from host agent events and clears any pending transient-retry and sweep timers. */
   dispose(): void {
+    this.disposed = true
     for (const dispose of this.disposers.splice(0)) dispose()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()

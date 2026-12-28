@@ -74,6 +74,7 @@ The article does not specify authorization, delivery mechanics or operations, an
 - Setup, deployment, upgrade and troubleshooting guidance, prompt versions and settings ([Prompts](subsystems/prompts.md), [Deployment](user/deployment.md)).
 - Durable effects, an idempotent outbox, pause/resume, retry and restart recovery ([Execution](subsystems/execution.md), [Architecture](architecture.md)).
 - Named same-machine environment profiles, Source instance routing, immutable Ticket snapshots and per-Worker subprocess overlays: these do not satisfy D23's remote daemon or D24's credential boundary.
+- Per-environment workspace retention, off by default: a sweep removes ended Tickets' directories after an environment's `retentionHours`, inside its root and without following symbolic links ([Execution](subsystems/execution.md#workspace-retention)). Contract tests use temporary directories, real git and a simulated host; no live deployment has run a removal. It prunes directories and their markers only, not database records.
 - Worker-reported verification snapshots and compact reports: worker self-reports that guide repair and rechecking, not independent acceptance or CI evidence. Contract tests cover the reporting and panel projection; the operational check above did not independently validate a reported result.
 
 ## Known deviations from the design

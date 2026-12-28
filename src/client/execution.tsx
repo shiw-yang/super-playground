@@ -116,9 +116,10 @@ function EnvironmentCard({ environment }: { environment: SettingsView['environme
   const { sources, environment: variables } = useSettings().settings
   const { running } = usePanelData()
   // Preserve raw separators and paths while editing; normalize only at the save boundary.
-  const saved = { ...environment.value, blockedCommands: environment.value.blockedCommands.join(' ') }
+  const saved = { ...environment.value, blockedCommands: environment.value.blockedCommands.join(' '),
+    retentionHours: environment.value.retentionHours === null ? '' : String(environment.value.retentionHours) }
   const draft = useBlockDraft(`environment:${environment.id}`, saved, environment.revision,
-    value => ({ ...value, blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean) }))
+    value => ({ ...value, blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean), retentionHours: numberOf(value.retentionHours) }))
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const prepare = useRef<HTMLTextAreaElement>(null)
@@ -165,6 +166,10 @@ function EnvironmentCard({ environment }: { environment: SettingsView['environme
         <Input className="dt-mono" value={value.blockedCommands} placeholder={t('blockedCommandsNone')} spellCheck={false}
           onChange={event => edit({ blockedCommands: event.target.value })} />
       </Field>
+      <Field label={t('environmentRetention')} hint={t('environmentRetentionHint')}>
+        <Input type="number" min={LIMITS.retentionHours.min} max={LIMITS.retentionHours.max} step={1} value={value.retentionHours}
+          placeholder={t('environmentRetentionNone')} onChange={event => edit({ retentionHours: event.target.value })} />
+      </Field>
     </Fields>
     <SaveBar {...draft} status={restarts && running > 0 ? t('restartInterrupts', { count: running }) : undefined}
       onDiscard={draft.discard} />
@@ -180,7 +185,7 @@ function CreateEnvironment() {
   const submit = async () => {
     if (duplicate || !id || !title.trim()) return
     const value: EnvironmentConfig = { title, description: '', enabled: true, directory: '', prepare: '', blockedCommands: [],
-      githubSource: null, feishuSource: null }
+      githubSource: null, feishuSource: null, retentionHours: null }
     if (await create.run(`environment:${id}`, value)) { setId(''); setTitle('') }
   }
   return <form id="dt-create-environment" aria-label={t('environmentCreate')} className="dt-form dt-block"

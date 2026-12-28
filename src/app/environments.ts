@@ -7,12 +7,22 @@ import { KV } from '../kv.ts'
 import { EnvironmentConfigSchema, type EnvironmentConfig, type ExecutionSelection, type Settings } from '../policy.ts'
 import type { Store } from './store.ts'
 
+/** The part of an environment's configuration that a Ticket pins and its revision hashes. */
+export type ExecutionConfig = Omit<EnvironmentConfig, 'retentionHours'>
+/**
+ * Execution identity: the configuration a snapshot stores and hashes. Operational fields such as `retentionHours` stay out,
+ * so editing them never changes a revision, and a configuration without them hashes byte for byte as before they existed.
+ */
+export function executionIdentity(config: EnvironmentConfig): ExecutionConfig {
+  const { retentionHours: _retention, ...identity } = config
+  return identity
+}
 /** Configuration captured at acceptance; account resolution is kept separately and never consults newer settings. */
 export interface EnvironmentSnapshot {
   id: string
   revision: string
   directory: string
-  config: EnvironmentConfig
+  config: ExecutionConfig
   github?: { sourceId: string; repository: string; cli: string }
   feishu?: { sourceId: string; cli: string }
 }
@@ -64,7 +74,7 @@ export function snapshotOf(settings: Settings, id: string, stateDir: string): En
   const feishu = config.feishuSource === null ? undefined : {
     sourceId: config.feishuSource, ...FeishuBotSchema.parse(source(config.feishuSource, 'feishu')),
   }
-  const value = { id, config: EnvironmentConfigSchema.parse(config), directory: environmentRoot(config, stateDir, id),
+  const value = { id, config: executionIdentity(EnvironmentConfigSchema.parse(config)), directory: environmentRoot(config, stateDir, id),
     ...github ? { github } : {}, ...feishu ? { feishu } : {} }
   return { ...value, revision: key('execution-environment-v1', JSON.stringify(value)) }
 }

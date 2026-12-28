@@ -23,21 +23,27 @@ it.each([zh, en])('creates a named local environment and edits only that environ
   await click(find(words.environmentCreate, '#dt-create-environment button'))
   const request = server.requests.find(request => request.path === 'settings/environment:qa-laptop')
   expect(request).toMatchObject({ method: 'PUT', body: { revision: 0, value: { title: 'QA laptop', enabled: true,
-    githubSource: null, feishuSource: null, directory: '', prepare: '', blockedCommands: [] } } })
+    githubSource: null, feishuSource: null, directory: '', prepare: '', blockedCommands: [], retentionHours: null } } })
   const card = document.getElementById('dt-environment-qa-laptop')!
   expect(card.textContent).toContain('/srv/dsh-superagent/work/qa-laptop')
   await type(cardField<HTMLTextAreaElement>(card, words.environmentPurpose), 'Local quality checks')
   await type(cardField<HTMLInputElement>(card, words.executionDirectory), '/srv/qa work')
   await type(cardField<HTMLTextAreaElement>(card, words.prepareCommand), 'mkdir -p "$DSH_SUPERAGENT_DIR"')
   await type(cardField<HTMLInputElement>(card, words.blockedCommands), 'gh-personal, lark-personal ')
+  expect(cardField<HTMLInputElement>(card, words.environmentRetention).placeholder).toBe(words.environmentRetentionNone)
+  await type(cardField<HTMLInputElement>(card, words.environmentRetention), '72')
   await click(card.querySelector<HTMLElement>('[role="switch"]')!)
   await click(find(words.save, '#dt-environment-qa-laptop button'))
   expect(server.settings.environments['qa-laptop']).toMatchObject({ title: 'QA laptop', description: 'Local quality checks', enabled: false,
-    directory: '/srv/qa work', prepare: 'mkdir -p "$DSH_SUPERAGENT_DIR"', blockedCommands: ['gh-personal', 'lark-personal'] })
+    directory: '/srv/qa work', prepare: 'mkdir -p "$DSH_SUPERAGENT_DIR"', blockedCommands: ['gh-personal', 'lark-personal'], retentionHours: 72 })
   expect(server.settings.environments.default).toMatchObject({ enabled: true, directory: '', blockedCommands: ['gh-personal'] })
   expect(server.requests.filter(request => request.path === 'settings/environment:qa-laptop').map(request =>
     (request.body as { revision: number }).revision)).toEqual([0, 1])
   expect(server.requests.some(request => request.path === 'settings/executor')).toBe(false)
+  // Emptying the field keeps the environment's ended Ticket directories forever again.
+  await type(cardField<HTMLInputElement>(document.getElementById('dt-environment-qa-laptop')!, words.environmentRetention), '')
+  await click(find(words.save, '#dt-environment-qa-laptop button'))
+  expect(server.settings.environments['qa-laptop']!.retentionHours).toBeNull()
 })
 
 it('filters account Source choices by kind and preserves an unavailable saved reference without fallback', async () => {
