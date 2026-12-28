@@ -24,7 +24,7 @@ export const newestFirst = (a: Ticket, b: Ticket) => b.updatedAt.localeCompare(a
 
 /** Sender projection for the UI; automated notices have an empty `id` and no `name`. */
 export interface ActorView { source: string; id: string; name?: Localized }
-/** The tickets whose worker decides a person's follow-up (see `followupOwners`). */
+/** The tickets whose worker decides a follow-up, a person's, a bot's or CI's (see `followupOwners`). */
 export type Owners = (trigger: Trigger) => string[]
 /**
  * The owners of follow-ups as one request reads them: the rows of a page share their tickets and Threads, so each is read

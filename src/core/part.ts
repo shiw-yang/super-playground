@@ -26,7 +26,7 @@ export abstract class EnginePart {
   constructor(protected readonly options: EngineOptions) { this.repo = options.repo }
   protected now(): string { return this.options.now?.() ?? new Date().toISOString() }
   protected policy(): Policy { return this.options.policy() }
-  /** The tickets whose worker decides a person's follow-up: see `followupOwners`. */
+  /** The tickets whose worker decides a follow-up, a person's, a bot's or CI's: see `followupOwners`. */
   protected owners(trigger: Trigger): string[] { return followupOwners(trigger, this.repo) }
   /** Refuse a main-Session routing of a follow-up a ticket's worker still decides. */
   protected leftToWorkers(trigger: Trigger): void {
@@ -35,8 +35,8 @@ export abstract class EnginePart {
   }
   /**
    * Record that a ticket's worker hands back a Trigger that reached the ticket, with why, and queue it for Eval when the
-   * ticket decided it and no other ticket still does. One the ticket did not decide, such as a bot's, one a person sent to
-   * Eval or one on a Thread it follows for context, went to Eval without it.
+   * ticket decided it and no other ticket still does. One the ticket did not decide, such as one a person sent to Eval, one
+   * on a Thread it follows for context, or a bot's an Eval already took, went to Eval without it.
    * @returns whether it was queued.
    */
   protected handBack(ticketId: string, trigger: Trigger, reason: string): boolean {

@@ -75,24 +75,27 @@ it('reads the page around a link\'s target once, also for a Trigger the Thread d
     'threads/feishu:oc_1:om_root?limit=50', 'threads/feishu:oc_1:om_root?limit=50&around=gone', 'threads/feishu:oc_1:om_root?limit=50'])
 })
 
-it('shows a follow-up delivered to its Ticket without an Eval, a hand-back with why, and a Ticket that follows the Thread for context', async () => {
+it('shows a follow-up delivered to its Ticket without an Eval, a bot\'s too, a hand-back with why, and a Ticket that follows the Thread for context', async () => {
   server.threadPages = () => ({ ...threadSummary(), tickets: [ticketSummary(), ticketSummary({ id: 't2', title: '相关工单' })],
     correlated: [], decisions: [], earlier: null, context: ['t2'], url: undefined,
     timeline: [trigger('f1', '2026-09-23T00:00:00Z', { disposition: { delivered: true, fanout: ['t1'] } }),
       trigger('f2', '2026-09-23T00:01:00Z', { disposition: { queued: true, fanout: ['t1'], handbacks: [{ ticketId: 't1', title: '修复回归',
-        reason: 'Asks for a new page', at: '2026-09-23T00:02:00Z' }] } })] })
+        reason: 'Asks for a new page', at: '2026-09-23T00:02:00Z' }] } }),
+      trigger('b1', '2026-09-23T00:03:00Z', { actor: { source: 'github', id: '' }, human: false, disposition: { delivered: true, fanout: ['t1'] } })] })
   at({ page: 'trigger', id: 'feishu:oc_1:om_root' })
   await mount()
   const events = () => all('.dt-event').map(event => [event.querySelector('.dt-event-text')?.textContent,
     [...event.querySelectorAll('.dt-tag')].map(tag => tag.textContent), event.querySelector('.dt-hint')?.textContent])
-  expect(events()).toEqual([['message f2', [zh.dispositionQueued], '“修复回归”的执行器把这条触发交回评估：Asks for a new page'],
+  expect(events()).toEqual([['message b1', [zh.dispositionDelivered], undefined],
+    ['message f2', [zh.dispositionQueued], '“修复回归”的执行器把这条触发交回评估：Asks for a new page'],
     ['message f1', [zh.dispositionDelivered], undefined]])
-  expect(document.querySelector(`.dt-tag[title="${zh.dispositionDeliveredHint}"]`)).not.toBeNull()
+  expect(all(`.dt-tag[title="${zh.dispositionDeliveredHint}"]`)).toHaveLength(2)
   expect(all('.dt-list .dt-ticket').map(row => [row.querySelector('.dt-open')?.textContent, row.querySelector('.dt-tag')?.textContent]))
     .toEqual([['修复回归', undefined], ['相关工单', zh.contextOnly]])
   await remount(en)
-  expect(events()[1]).toEqual(['message f1', [en.dispositionDelivered], undefined])
-  expect(events()[0]![2]).toBe('The Executor of “修复回归” handed it back for an Eval: Asks for a new page')
+  expect(events()[2]).toEqual(['message f1', [en.dispositionDelivered], undefined])
+  expect(events()[1]![2]).toBe('The Executor of “修复回归” handed it back for an Eval: Asks for a new page')
+  expect(all(`.dt-tag[title="${en.dispositionDeliveredHint}"]`)).toHaveLength(2)
 })
 
 /** Simulate a Thread with `count` Triggers 1 minute apart, paged 50 at a time via `before` or `around` cursors. */

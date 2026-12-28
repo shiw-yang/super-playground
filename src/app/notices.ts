@@ -81,12 +81,13 @@ const FOLLOWUP_NOTE = 'Its ticket\'s worker has it and decides; act only if the 
 /**
  * Builds a steering relay for a human follow-up trigger that reached at least one live ticket (including an ended ticket
  * that resumed on the follow-up), with the trigger rendered as workers read it, the replied-to message, and the open
- * tickets it reached; returns `undefined` while no ticket's worker decides it (see `followupOwners`) or it reached no live ticket.
+ * tickets it reached; returns `undefined` while no ticket's worker decides it (see `followupOwners`) or it reached no live ticket,
+ * and for a bot's or CI's message, which passes through to its tickets' workers without waking the main Session.
  */
 export function followupNotice(store: Store, sources: SourceRegistry, triggerId: string): Relay | undefined {
   const trigger = store.triggers.get(triggerId)
   const disposition = store.triggers.disposition(triggerId)
-  if (!trigger || !followupOwners(trigger, store).length) return undefined
+  if (!trigger?.human || !followupOwners(trigger, store).length) return undefined
   const tickets = disposition!.fanout.flatMap(id => {
     const ticket = store.tickets.get(id)
     const context = disposition!.context?.includes(id) ? { context: true } : {}

@@ -199,9 +199,12 @@ describe('subscription fan-out', () => {
       1])
     h.tick(600); h.engine.evaluateDue()
     expect(h.repo.decisions.byThread('chat:t1')).toHaveLength(1)
-    // A bot's message there still goes to Eval, which the gate does not admit.
+    // A bot's message there passes through to the ticket's worker as well: no Eval, no Decision, and no assessor request.
     h.engine.receive(trigger('3', { human: false })); h.pump()
-    expect(h.repo.decisions.byThread('chat:t1').at(-1)).toMatchObject({ kind: 'ignore', triggerIds: ['3'] })
+    expect(h.repo.decisions.byThread('chat:t1')).toHaveLength(1)
+    expect([h.requests.length, h.repo.threads.get('chat:t1')!.pending]).toEqual([requests, []])
+    expect(h.repo.triggers.disposition('3')).toEqual({ fanout: [ticket.id], at: expect.any(String) })
+    expect(followupOwners(trigger('3', { human: false }), h.repo)).toEqual([ticket.id])
   })
   it('keeps inputs undelivered until an assignment is running, and asks to launch one whose launch failed again', () => {
     const h = harness()
@@ -224,6 +227,8 @@ describe('subscription fan-out', () => {
     // The Executor reads its threads again when it resumes, so bots and CI neither wake nor queue on an ended ticket.
     expect(h.repo.tickets.get(decision.ticketId!)).toMatchObject({ ended: expect.anything(), undelivered: [] })
     expect(h.executor.start).toHaveBeenCalledOnce()
+    // No open ticket decides it, so it is assessed as before.
+    expect(h.repo.decisions.byThread('chat:t1').at(-1)).toMatchObject({ kind: 'ignore', triggerIds: ['2'] })
   })
   it('resumes once however often it pumps, with the resume note ahead of the message, and drops what waited when the policy no longer holds the mandate', async () => {
     const h = harness()
@@ -409,16 +414,16 @@ describe('hand-back', () => {
     h.engine.receive(trigger('4', { threads: [{ source: 'chat', id: 'elsewhere' }] }))
     expect(() => h.engine.handback(ticketId, '4', 'Not mine')).toThrow(new UserError('notReached'))
   })
-  it('queues again no message the ticket did not decide: one a person sent to Eval, a bot\'s, or one on a Thread followed for context',
+  it('queues again no message the ticket did not decide: one a person sent to Eval, or one on a Thread followed for context',
     () => {
     const h = harness()
     const ticketId = accepted(h).ticketId!
     h.engine.followForContext(ticketId, { source: 'chat', id: 'issue' })
     h.engine.receive(trigger('2')); h.engine.reevaluate('2')
-    h.engine.receive(trigger('3', { human: false })); h.engine.receive(trigger('4', { threads: [{ source: 'chat', id: 'issue' }] })); h.pump()
+    h.engine.receive(trigger('4', { threads: [{ source: 'chat', id: 'issue' }] })); h.pump()
     for (const candidate of h.requests.slice(-2)) h.decide(candidate, { kind: 'ignore', reason: 'chat' })
     // Each went to Eval without the ticket, and its Decision stands.
-    for (const id of ['2', '3', '4']) expect(h.engine.handback(ticketId, id, 'Not this ticket')).toBe(false)
+    for (const id of ['2', '4']) expect(h.engine.handback(ticketId, id, 'Not this ticket')).toBe(false)
     expect([h.repo.threads.get('chat:t1')!.pending, h.repo.threads.get('chat:issue')!.pending]).toEqual([[], []])
     // The hand-back is recorded all the same, so the main Session does not attach the message back.
     expect(h.repo.triggers.disposition('4')!.handbacks).toEqual([{ ticketId, reason: 'Not this ticket', at: expect.any(String) }])
@@ -1659,5 +1664,118 @@ describe('ignores from the card', () => {
     // Accepting an inferred candidate still takes an assessment's matched rules.
     h.engine.receive(trigger('5', { actor: guest })); h.engine.reevaluate('5'); h.pump()
     expect(() => h.engine.decide('5', { kind: 'accept', title: 'Fix', scope: 'small', reason: 'chat' })).toThrow(new UserError('notExplicit'))
+  })
+})
+describe('bot and CI pass-through', () => {
+  const bot = (id: string, overrides: Partial<Trigger> = {}) => trigger(id, { human: false, actor: { source: 'chat', id: 'ci-bot' }, ...overrides })
+  it('passes a bot\'s message on an open ticket\'s own Thread to its worker without an Eval, and refuses the main Session\'s routing of it', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const other = accepted(h, '5', 't2').ticketId!
+    const requests = h.requests.length, decisions = h.repo.decisions.byThread('chat:t1').length
+    h.engine.receive(bot('3')); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.inputs).toEqual([expect.objectContaining({ triggerId: '3' })])
+    expect(h.repo.tickets.get(ticketId)!.inputs[0]).not.toHaveProperty('human')
+    expect(h.delivered).toContainEqual([ticketId, key('input', ticketId, 'trigger', '3')])
+    expect([h.requests.length, h.repo.decisions.byThread('chat:t1').length, h.repo.threads.get('chat:t1')!.pending]).toEqual([requests, decisions, []])
+    expect(followupOwners(bot('3'), h.repo)).toEqual([ticketId])
+    // The main Session may neither decide nor attach it elsewhere while the worker decides it; a stop of a bot's message changes nothing.
+    expect(() => h.engine.decide('3', { kind: 'ignore', reason: 'noise' })).toThrow(new UserError('workerDecides', { tickets: ticketId }))
+    expect(() => h.engine.attach(other, '3')).toThrow(new UserError('workerDecides', { tickets: ticketId }))
+  })
+  it('assesses a bot\'s message on a Thread the ticket follows only for context, as before', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.followForContext(ticketId, { source: 'chat', id: 'issue' })
+    h.engine.receive(bot('3', { threads: [{ source: 'chat', id: 'issue' }] })); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.inputs.at(-1)).toMatchObject({ triggerId: '3', context: true })
+    expect(followupOwners(bot('3'), h.repo)).toEqual([])
+    expect(h.repo.decisions.byThread('chat:issue')).toEqual([expect.objectContaining({ kind: 'ignore', triggerIds: ['3'] })])
+  })
+  it('holds a bot\'s message back from a ticket that waits for a person, without an Eval, and neither lifts the wait nor clears its question', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.report(ticketId, { state: 'blocked', summary: 'needs a decision', question: 'Which color?', askedBy: '1' })
+    const decisions = h.repo.decisions.byThread('chat:t1').length
+    h.tick(1); h.engine.receive(bot('3')); h.pump()
+    const ticket = h.repo.tickets.get(ticketId)!
+    expect(ticket.attention).toMatchObject({ question: 'Which color?' })
+    expect(waitsForPerson(ticket)).toBe(true)
+    expect(ticketStage(ticket)).toEqual({ stage: 'person', action: 'answer' })
+    expect(ticket.undelivered).toEqual([])
+    expect(h.withdrawn).toEqual([])
+    expect([h.repo.decisions.byThread('chat:t1').length, h.repo.threads.get('chat:t1')!.pending]).toEqual([decisions, []])
+    expect(followupOwners(bot('3'), h.repo)).toEqual([ticketId])
+  })
+  it('sends a bot\'s message the worker hands back to Eval, where the gate judges it as any bot\'s', () => {
+    const h = harness({ gate: t => !t.human ? { admissible: true, strength: 'inferred', basis: { via: 'bot', observation: { mode: 'auto' } } }
+      : { admissible: true, strength: 'explicit', basis: { via: 'listed' } } })
+    const ticketId = accepted(h).ticketId!
+    const requests = h.requests.length
+    h.engine.receive(bot('3')); h.pump()
+    expect(h.requests).toHaveLength(requests)
+    expect(h.engine.handback(ticketId, '3', 'The alert is about another service')).toBe(true); h.pump()
+    expect(h.requests.at(-1)).toMatchObject({ strength: 'inferred', triggers: [{ id: '3' }] })
+    expect(h.repo.triggers.disposition('3')!.handbacks).toEqual([{ ticketId, reason: 'The alert is about another service', at: expect.any(String) }])
+    // The ticket keeps its Subscription, and a hand-back happens once.
+    expect(h.repo.threads.get('chat:t1')!.subscriptions).toContain(ticketId)
+    expect(() => h.engine.handback(ticketId, '3', 'Again')).toThrow(new UserError('handedBack'))
+  })
+  it('sends a bot\'s message to Eval only once every ticket that decides it handed it back', () => {
+    const h = harness()
+    const first = accepted(h).ticketId!
+    const second = accepted(h, '5', 't2').ticketId!
+    h.engine.attach(second, '1'); h.settle()
+    h.engine.receive(bot('7')); h.pump()
+    expect(followupOwners(bot('7'), h.repo).sort()).toEqual([first, second].sort())
+    expect(h.engine.handback(first, '7', 'Not this ticket')).toBe(false)
+    expect(h.repo.threads.get('chat:t1')!.pending).toEqual([])
+    expect(h.engine.handback(second, '7', 'Not this ticket either')).toBe(true)
+    expect(h.repo.threads.get('chat:t1')!.pending).toEqual(['7'])
+    h.pump()
+    expect(h.repo.decisions.byThread('chat:t1').at(-1)).toMatchObject({ kind: 'ignore', triggerIds: ['7'] })
+  })
+  it('hands back the bot\'s messages on a Thread the worker finds unrelated', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.receive(trigger('2', { threads: [{ source: 'chat', id: 'x' }] })); h.pump()
+    h.engine.attach(ticketId, '2'); h.settle()
+    h.engine.receive(bot('3', { threads: [{ source: 'chat', id: 'x' }] })); h.pump()
+    expect(h.repo.threads.get('chat:x')!.pending).toEqual([])
+    h.engine.markUnrelated(ticketId, 'chat:x', 'Another service')
+    expect(h.repo.triggers.disposition('3')!.handbacks).toEqual([{ ticketId, reason: 'Another service', at: expect.any(String) }])
+    expect(h.repo.threads.get('chat:x')!.pending).toContain('3')
+  })
+  it('lets go of the bot\'s messages its worker did not read when the ticket ends, and they go to Eval', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.receive(bot('2')); h.settle(); h.read(ticketId)
+    h.tick(1); h.engine.receive(bot('3')); h.settle()
+    h.tick(1); h.engine.report(ticketId, { state: 'ready', summary: 'done' })
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeDefined()
+    expect(h.repo.threads.get('chat:t1')!.pending).toEqual(['3'])
+    h.pump()
+    expect(h.repo.decisions.byThread('chat:t1').at(-1)).toMatchObject({ kind: 'ignore', triggerIds: ['3'] })
+    expect(h.repo.decisions.byThread('chat:t1').some(decision => decision.triggerIds.includes('2'))).toBe(false)
+  })
+  it('leaves to Eval\'s Decision a bot\'s message an earlier version assessed, and drops one it queued on a Thread a ticket now decides', () => {
+    const events: { type: string; data: Record<string, unknown> }[] = []
+    const h = harness({}, { emit: event => { events.push(event) } })
+    const ticketId = accepted(h).ticketId!
+    // As an earlier version left it: delivered to the ticket and assessed too.
+    h.engine.receive(bot('3'))
+    const disposition = h.repo.triggers.disposition('3')!
+    h.repo.triggers.saveDisposition('3', { ...disposition, evalId: 'eval-old', decisionId: 'decision-old' })
+    expect(followupOwners(bot('3'), h.repo)).toEqual([])
+    expect(h.engine.handback(ticketId, '3', 'Not this ticket')).toBe(false)
+    expect(h.repo.threads.get('chat:t1')!.pending).toEqual([])
+    // As an earlier version queued it, with no Eval yet: the next Eval leaves it to the ticket without a Decision.
+    h.engine.receive(bot('4'))
+    const thread = h.repo.threads.get('chat:t1')!
+    h.repo.threads.save({ ...thread, pending: ['4'] })
+    const decisions = h.repo.decisions.byThread('chat:t1').length
+    h.pump()
+    expect([h.repo.threads.get('chat:t1')!.pending, h.repo.decisions.byThread('chat:t1').length]).toEqual([[], decisions])
+    expect(events).toContainEqual(expect.objectContaining({ type: 'trigger.followup', data: { triggerId: '4' } }))
   })
 })

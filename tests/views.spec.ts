@@ -363,3 +363,17 @@ it('reads each ticket a page\'s follow-ups reached once, and nothing for a messa
   expect(followupOwners(store.triggers.get('f3')!, records)).toEqual([])
   expect([records.tickets.get, records.threads.get].map(read => read.mock.calls.length)).toEqual([0, 0])
 })
+
+it('shows a bot\'s message that reached an open ticket on its own Thread as delivered, offers no one to send it to Eval, and leaves one Eval took to its Decision', () => {
+  const host = views()
+  live('t1')
+  store.threads.save({ key: 'feishu:oc_1:om_root', ref: { source: 'feishu', id: 'oc_1:om_root' }, createdAt: at, subscriptions: ['t1'],
+    correlated: [], pending: [], meta: {} })
+  store.triggers.save(message('b1', { source: 'feishu', id: 'cli_ci' }, false))
+  store.triggers.saveDisposition('b1', { fanout: ['t1'], at })
+  const row = () => triggerView(snapshot(host), store.triggers.get('b1')!)
+  expect(row()).toMatchObject({ actions: { requeue: false }, disposition: { delivered: true, queued: false } })
+  // As an earlier version left it, delivered and assessed too: no ticket decides it.
+  store.triggers.saveDisposition('b1', { fanout: ['t1'], evalId: 'e', decisionId: 'd', at })
+  expect(row()).toMatchObject({ actions: { requeue: false }, disposition: { delivered: false } })
+})

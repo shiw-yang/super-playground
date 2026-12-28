@@ -38,7 +38,7 @@ export interface Trigger {
   meta: Record<string, unknown>
 }
 
-/** Where a trigger went after intake; it grants nothing, but decides who decides a person's follow-up (see `followupOwners`). */
+/** Where a trigger went after intake; it grants nothing, but decides who decides a follow-up (see `followupOwners`). */
 export interface TriggerDisposition {
   /** Rejected by the source scope filter before entering the domain, for the Source's reason. */
   filtered?: Reason
@@ -66,23 +66,24 @@ export interface FollowupRecords {
   triggers: { disposition(id: string): TriggerDisposition | undefined }
 }
 /**
- * The tickets whose worker decides a person's follow-up: those it reached on their own Threads that can still decide it
- * and did not hand it back. A ticket can while it is live, also once a person dropped its Subscription to the Thread, and
- * while it is ended, not by a person, with the Trigger waiting to resume it. None once a person sent it to Eval, or while
- * an Eval holds it, which an earlier version may have queued. While a ticket owns it, the message goes to no Eval, and the
- * main Session may only stop the work on it.
+ * The tickets whose worker decides a follow-up: those it reached on their own Threads that can still decide it and did not
+ * hand it back. For a person's message, a ticket can while it is live, also once a person dropped its Subscription to the
+ * Thread, and while it is ended, not by a person, with the Trigger waiting to resume it. A bot's or CI's message passes
+ * through to live tickets only, since it resumes none, and has no owner once an Eval took it, as an earlier version or the
+ * main Session's routing did. None once a person sent it to Eval, or while an Eval holds it, which an earlier version may
+ * have queued. While a ticket owns it, the message goes to no Eval, and the main Session may only stop the work on it.
  */
 export function followupOwners(trigger: Pick<Trigger, 'id' | 'human' | 'threads'>, records: FollowupRecords): string[] {
-  if (!trigger.human) return []
   const disposition = records.triggers.disposition(trigger.id)
   if (!disposition || disposition.requeued) return []
+  if (!trigger.human && (disposition.evalId || disposition.decisionId)) return []
   // The disposition alone rules most messages out, so a Thread or a ticket is read only for one that may have an owner.
   const returned = new Set(disposition.handbacks?.map(item => item.ticketId))
   const reached = disposition.fanout.filter(id => !returned.has(id) && !disposition.context?.includes(id))
   if (!reached.length || records.threads.get(threadKey(trigger.threads[0]!))?.evaluating?.triggerIds.includes(trigger.id)) return []
   return reached.filter(id => {
     const ticket = records.tickets.get(id)
-    return !!ticket && (liveTicket(ticket) || (ticket.ended?.by !== 'human'
+    return !!ticket && (liveTicket(ticket) || (trigger.human && ticket.ended?.by !== 'human'
       && ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === trigger.id && ticket.undelivered.includes(input.id))))
   })
 }
