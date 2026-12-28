@@ -179,7 +179,7 @@ export class Tickets extends EnginePart {
     return ticket
   }
   /**
-   * Drops a ticket's Subscription to a Thread its worker found unrelated, and hands back, with `reason`, the person's messages there that the ticket decides.
+   * Drops a ticket's Subscription to a Thread its worker found unrelated, and hands back, with `reason`, the messages there that the ticket decides, a person's, a bot's or CI's.
    * @throws UserError when the ticket is unknown, or `thread` is an origin thread, a bound `follows` thread, or not subscribed.
    */
   markUnrelated(ticketId: string, thread: string, reason: string): void {
@@ -188,7 +188,7 @@ export class Tickets extends EnginePart {
     if (ticket.follows?.some(item => item.thread === thread)) throw new UserError('followedThread')
     if (!this.repo.threads.get(thread)?.subscriptions.includes(ticketId)) throw new UserError('notFollowing')
     this.dropSubscriptions(thread, 'executor', ticketId, reason)
-    // Its worker found the Thread is not its ticket's: it hands back, with its reason, the person's messages there it decides.
+    // Its worker found the Thread is not its ticket's: it hands back, with its reason, the messages there it decides.
     for (const trigger of this.triggersOf(ticket)) {
       if (trigger.threads.some(ref => threadKey(ref) === thread) && this.owners(trigger).includes(ticketId)) this.handBack(ticketId, trigger, reason)
     }
@@ -287,14 +287,14 @@ export class Tickets extends EnginePart {
     const acked = this.repo.triggers.disposition(trigger.id)?.acked
     return acked ? acked.includes(ticket.id) : this.options.outbox.status(key('ack', trigger.id)) !== undefined
   }
-  /** The person's messages among a ticket's Inputs `ids` that it decides and its worker did not take up. */
+  /** The messages among a ticket's Inputs `ids` that it decides and its worker did not take up: a bot's or CI's is never taken up. */
   private untaken(ticket: Ticket, ids: readonly string[]): Trigger[] {
     return this.triggersOf(ticket, ids).filter(trigger => this.owners(trigger).includes(ticket.id) && !this.takenUp(ticket, trigger))
   }
   /**
-   * A ticket that ended, or cannot resume, lets go of the messages its worker never received, `waiting`, and of the person's
-   * messages it decided but may not have taken up, `left`: it no longer counts as having reached them, and each of `left`
-   * that no other ticket decides goes to Eval, as a person's message that reached no ticket does, unless a ticket took it
+   * A ticket that ended, or cannot resume, lets go of the messages its worker never received, `waiting`, and of the follow-ups,
+   * a person's, a bot's or CI's, it decided but may not have taken up, `left`: it no longer counts as having reached them, and each of `left`
+   * that no other ticket decides goes to Eval, as a message that reached no ticket does, unless a ticket took it
    * up, a Decision settled it, or it is the message a stop ended this ticket on.
    */
   private letGo(ticketId: string, waiting: readonly Trigger[], left: readonly Trigger[]): void {
@@ -344,7 +344,7 @@ export class Tickets extends EnginePart {
   /**
    * End a ticket with its outcome. `at` records when the ending fact happened, such as a PR merge, and `reason` says
    * why in words, by default the outcome. The ticket lets go (see `letGo`) of the messages its worker never received, and of
-   * the person's messages it decides that its worker did not read before its latest report or turn end, the report that
+   * the follow-ups it decides, a person's, a bot's or CI's, that its worker did not read before its latest report or turn end, the report that
    * ends the ticket included (see `readBefore`), and neither acknowledged, answered nor handed back: one may have come while
    * the worker wrote the report that ends the ticket, or after its turn ended, and either way it can no longer hand it back.
    */

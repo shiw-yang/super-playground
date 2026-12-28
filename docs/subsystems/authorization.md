@@ -19,19 +19,19 @@ The Source records whether a message addresses the agent: `mention` for a mentio
 
 Every message on a subscribed Thread reaches its subscribed Tickets as context, including messages from bots and CI. This delivery bypasses the gate and grants no new authority. Each Ticket remains limited by its Mandate.
 
-A person's message on a Ticket's own Thread belongs to that Ticket's Executor to decide. The same applies when the main Session attaches a message to a Ticket. While an Executor owns the message, it takes no Eval and gets no Decision. Each Executor either handles the request within its Ticket's scope or hands it back for routing elsewhere.
+A person's message on a Ticket's own Thread belongs to that Ticket's Executor to decide. So does a bot's or CI's message that reaches a live Ticket on its own Thread: the Router spends no Eval on it (D12). The same applies when the main Session attaches a message to a Ticket. While an Executor owns the message, it takes no Eval and gets no Decision. Each Executor either handles the request within its Ticket's scope or hands it back for routing elsewhere. Owning a bot's or CI's message grants nothing: it never clears an Attention, never lifts a wait for a person and never resumes an ended Ticket.
 
-Ownership continues while the Ticket is live, even if a person removes its Subscription. It also covers an ended Ticket that was not stopped by a person and has the message waiting to resume it.
+Ownership of a person's message continues while the Ticket is live, even if a person removes its Subscription. It also covers an ended Ticket that was not stopped by a person and has the message waiting to resume it. A bot's or CI's message is owned only by live Tickets, and by none once an Eval took it, such as one an earlier version assessed or one the main Session attached after its Eval.
 
-The main Session receives a follow-up notice. While an Executor owns the message, the main Session may only stop work on the person's request; accept, attach, ignore and requeue are refused. A stop still passes through the gate with the follow-up strength described below.
+The main Session receives a follow-up notice for a person's message, and none for a bot's or CI's, so a stream of automated messages on a Ticket's Thread does not wake it. The reasons for passing bot and CI messages through, and the cost, are in [the design note](../../.agents/notes/implemented/2026-12-29-bot-pass-through.md). While an Executor owns the message, the main Session may only stop work on the person's request; accept, attach, ignore and requeue are refused. A stop still passes through the gate with the follow-up strength described below.
 
 ### Handing back and releasing follow-ups
 
 An Executor hands a message back once when it asks for work beyond the Ticket's scope or belongs to another Ticket. The Ticket keeps its Subscription. If an attached Thread is unrelated, the Executor hands back the messages it owns there.
 
-A message goes to a fresh Eval only after no Ticket still owns it. Its candidate includes the Executors' reasons. The gate judges it as an ordinary message on that Thread, and the main Session can accept it, attach it elsewhere or ignore it. Handing back a message the Ticket did not own, such as a bot message or one a person already sent to Eval, queues nothing.
+A message goes to a fresh Eval only after no Ticket still owns it. Its candidate includes the Executors' reasons. The gate judges it as an ordinary message on that Thread, and the main Session can accept it, attach it elsewhere or ignore it. Handing back a message the Ticket did not own, such as one a person already sent to Eval or one on a Thread it follows for context, queues nothing. A bot's or CI's message handed back by its last owner goes to Eval, where the gate judges it as any bot message: a bot on the Source's bot list makes an inferred candidate at most, and other bots are not admitted.
 
-When a Ticket ends, it releases follow-ups its Executor did not read or take up. These include messages never delivered to the Executor and messages delivered after its last Report or turn end, provided it neither acknowledged, answered nor handed them back. Each released message goes to Eval when no other Ticket owns it. A stop ends only the stopped Ticket's work.
+When a Ticket ends, it releases follow-ups its Executor did not read or take up, bot and CI messages included. These include messages never delivered to the Executor and messages delivered after its last Report or turn end, provided it neither acknowledged, answered nor handed them back. Each released message goes to Eval when no other Ticket owns it. A stop ends only the stopped Ticket's work.
 
 A stopped Ticket does not send its stop message to Eval again unless another Ticket handed it back. The main Session that stopped it may accept the rest of the message as new work.
 
@@ -41,7 +41,7 @@ A person can send an owned follow-up to Eval from the panel. If the main Session
 
 An Executor can follow a related Thread, such as another Issue or pull request, for context. Its messages reach the Ticket but grant no authority or follow-up strength. Human messages there do not resume an ended Ticket unless the main Session attaches a message from that Thread. Notes from the main Session about other work are also context only.
 
-Human messages that reach no Ticket, including Threads whose Tickets were stopped by a person, take the Eval path. Bot messages take that path independently of their delivery to subscribed Tickets.
+Human messages that reach no Ticket, including Threads whose Tickets were stopped by a person, take the Eval path. So do bot and CI messages that reach no live Ticket on its own Thread, such as those on a Thread whose Tickets ended or follow it only for context.
 
 ## Strength
 

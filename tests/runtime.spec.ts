@@ -509,6 +509,10 @@ it('treats GitHub comments through the same gate: mentions by members are explic
   const ci = { ...stranger, id: 'ci-1', human: false, text: 'GitHub PR #7 CI: failing', meta: { ci: true } }
   await receive(ci)
   expect(runtime.store.tickets.get(ticket.id)!.inputs).toEqual([expect.objectContaining({ triggerId: 'ci-1' })])
+  // CI on the ticket's own pull request passes through to its worker: no Eval, no Decision, and nothing that wakes the main Session.
+  expect(relays(runtime.masterId).filter(relay => relay.trigger_id === 'ci-1')).toEqual([])
+  expect(runtime.store.decisions.byThread('github:7').filter(decision => decision.triggerIds.includes('ci-1'))).toEqual([])
+  expect(runtime.store.threads.get('github:7')!.pending).toEqual([])
 })
 
 it('relays an allowed sender\'s mention in a new Issue as an explicit candidate from the poll that reads its notification', async () => {
